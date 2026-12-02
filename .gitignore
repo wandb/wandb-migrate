@@ -1,0 +1,16 @@
+.venv/
+!.python-version
+.wandb-migrate/
+bundles/
+artifacts/
+wandb/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+__pycache__/
+# Migration run logs: they contain project names, run ids, and local paths.
+*.log
+
+# coverage gate output
+.coverage
+.coverage-reports/

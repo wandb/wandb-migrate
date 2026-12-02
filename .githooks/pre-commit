@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Runs the full quality gate before every commit. Enable once per clone:
+#   git config core.hooksPath .githooks
+# Bypass only in an emergency (CI still enforces it): git commit --no-verify
+exec "$(git rev-parse --show-toplevel)/scripts/check.sh"

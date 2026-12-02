@@ -1,0 +1,11 @@
+version = 1
+SPDX-PackageName = "wandb-migrate"
+SPDX-PackageSupplier = "CoreWeave, Inc."
+SPDX-PackageDownloadLocation = "https://github.com/wandb/wandb-migrate"
+
+# Aggregate annotation covering every file in the repository.
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 CoreWeave, Inc."
+SPDX-License-Identifier = "Apache-2.0"

@@ -1,0 +1,68 @@
+[project]
+name = "wandb-migrate"
+version = "0.2.0"
+description = "Clone W&B projects across instances: export to a local bundle, import into a target project, verify parity."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+]
+requires-python = ">=3.11,<3.16"
+dependencies = [
+    # W&B Models SDK; the media extra backs run-history media rebuild
+    # (images, tables, plotly, bokeh, audio, video, molecules).
+    # Pinned to the tested release; upgrade in a PR verified against the live suite.
+    "wandb[media]==0.31.1",
+    # Typed report models used by report import and verification.
+    # Pinned to the tested release; upgrade in a PR verified against the live suite.
+    "wandb-workspaces==0.4.13",
+    # Direct imports; also transitive wandb dependencies, pinned here
+    # because the code depends on them explicitly.
+    "pydantic>=2.7",
+    "requests>=2.31",
+    # Parquet reader for wandb-history internal artifacts (bulk history
+    # downloads). Imported lazily — only exercised when a run exposes a
+    # history artifact. Floor at 15 for Python 3.13 wheels and the stable
+    # iter_batches/to_pylist API.
+    "pyarrow>=15.0.0",
+]
+
+[project.scripts]
+wandb-migrate = "wandb_migrate.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4.0",
+    "pytest-cov>=6.0",
+    "ruff>=0.15.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wandb_migrate"]
+
+[tool.pytest.ini_options]
+# The live suite writes to a real W&B instance; it never runs implicitly.
+# Opt in with: uv run pytest -m live tests/live (see docs/testing.md).
+addopts = "-m 'not live'"
+markers = [
+    "live: end-to-end edge cases against a real W&B lab instance (opt-in; writes to it)",
+]
+
+[tool.ruff]
+src = ["src"]
+
+[tool.ruff.lint]
+# Freeze the lint contract: ruff 0.16 widened its default rule set, and the
+# pipeline is kept intentionally diff-minimal against its tested
+# baseline. Tighten deliberately, not via toolchain drift.
+select = ["E4", "E7", "E9", "F"]

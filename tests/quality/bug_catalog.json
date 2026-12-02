@@ -1,0 +1,720 @@
+{
+ "_comment": "Every bug found so far, its class, and the tests that guard it. tests/quality/test_bug_catalog.py fails if a named guard test disappears or a fixed bug has no guard. Add an entry with every bug fix; human view: docs/bug-catalog.md.",
+ "classes": {
+  "server-semantics": "Code assumed how the W&B server behaves (numbering, state derivation, materialization) and the server behaves differently. Guarded by the live suite + independent parity oracle (tests/live/).",
+  "retry-bypass": "An HTTP call skipped the pressure/retry policy, so one 429 failed a stage. Guarded by tests/quality/test_http_calls_retry.py.",
+  "false-success": "A command reported success while items failed, so pipelines continued past a gap. Guarded by test_no_new_command_that_can_only_exit_zero + per-command exit tests.",
+  "silent-loss": "A failure was swallowed or recorded where verify/audit never looks, so data was lost and verify still passed. Guarded by test_no_new_broad_except_that_swallows_the_error and test_every_failure_export_records_is_consumed_by_verify_or_audit.",
+  "tolerance-masks-drift": "A verify tolerance hid real drift, or failed on harmless noise. Guarded by both-direction tolerance tests.",
+  "verify-compares-nothing": "A verify check existed but compared a value that is always empty/None. Guarded by the parity oracle and content-level tests.",
+  "truncation": "A paginated read stopped at the first page. Guarded by test_no_new_graphql_connection_without_pagination.",
+  "identity-mapping": "A target object was looked up by its source identity instead of through the mapping (renamed runs, renumbered versions). Guarded by mapping-following tests + the oracle.",
+  "untrusted-input": "Source/bundle data reached a path, URL or request unchecked. Guarded by tests/test_untrusted_data.py.",
+  "docs-drift": "Shipped behavior and the docs/AGENTS.md contract disagreed. Guarded by tests/quality/test_docs_drift.py."
+ },
+ "bugs": [
+  {
+   "id": "stale-run-verification-contract",
+   "found": "PR #77 review: pre-provenance success reports authorized payload pruning and partition skips without the new check",
+   "fix": "this change",
+   "class": "false-success",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_bug_class_guards.py::test_run_proof_consumers_reject_old_verification_contracts"
+   ]
+  },
+  {
+   "id": "manual-provenance-repair-docs",
+   "found": "PR #77 review: the standard manual repair workflows still recommended replacement for missing provenance alone",
+   "fix": "this change",
+   "class": "docs-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_docs_drift.py::test_run_repair_docs_exclude_missing_provenance_before_replacement"
+   ]
+  },
+  {
+   "id": "missing-provenance-destructive-repair",
+   "found": "review of PR #77: verifying an older import missing only the new source-date field recommended deleting and recreating the run under a repair id",
+   "fix": "this change",
+   "class": "identity-mapping",
+   "status": "fixed",
+   "guards": [
+    "tests/test_source_created_at.py::test_verifier_checks_source_created_at",
+    "tests/test_source_created_at.py::test_migrate_verification_protects_provenance_only_runs",
+    "tests/test_source_created_at.py::test_migrate_checks_failures_beyond_the_summary_preview",
+    "tests/quality/test_bug_class_guards.py::test_metadata_only_repair_exception_keeps_other_failures"
+   ]
+  },
+  {
+   "id": "source-run-created-at-not-preserved",
+   "found": "field report: migrated runs receive a new creation timestamp, and the original date was only retained in the local export bundle",
+   "fix": "this change",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_source_created_at.py::test_sdk_import_preserves_source_created_at",
+    "tests/test_source_created_at.py::test_verifier_checks_source_created_at",
+    "tests/quality/test_parity_oracle.py::test_source_creation_date_is_required_and_preserved_across_migrations",
+    "tests/quality/test_bug_class_guards.py::test_config_float_tolerance_in_both_directions",
+    "tests/live/test_edge_cases.py::test_component_run_source_created_at"
+   ]
+  },
+  {
+   "id": "artifact-version-gaps",
+   "found": "field report 2026-10-15 (skipped versions after gaps)",
+   "fix": "PR #61",
+   "class": "identity-mapping",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_parity_oracle.py::test_deleted_source_version_matches_renumbered_target_version",
+    "tests/live/test_edge_cases.py::test_component_artifacts"
+   ]
+  },
+  {
+   "id": "import-artifacts-exit-0",
+   "found": "field report 2026-10-15",
+   "fix": "PR #61",
+   "class": "false-success",
+   "status": "fixed",
+   "guards": [
+    "tests/test_migrate.py::test_import_artifacts_partial_failure_halts_migrate",
+    "tests/quality/test_bug_class_guards.py::test_no_new_command_that_can_only_exit_zero"
+   ]
+  },
+  {
+   "id": "filestream-429-abort",
+   "found": "field report 2026-10-12",
+   "fix": "PR #58, #60",
+   "class": "retry-bypass",
+   "status": "fixed",
+   "guards": [
+    "tests/test_system_events.py::test_filestream_push_retries_rejected_429_then_succeeds",
+    "tests/test_system_events.py::test_filestream_retry_is_bounded",
+    "tests/test_system_events.py::test_console_log_push_retries_rejected_429",
+    "tests/quality/test_http_calls_retry.py::test_every_raw_http_call_is_inside_a_retrying_wrapper"
+   ]
+  },
+  {
+   "id": "partial-replay-leaves-run-crashed",
+   "found": "field report 2026-10-12",
+   "fix": "PR #60",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_system_events.py::test_failed_replay_still_closes_run_with_its_exit_code"
+   ]
+  },
+  {
+   "id": "standalone-replay-flips-state",
+   "found": "field report 2026-10-12",
+   "fix": "PR #60",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_system_events.py::test_replay_exit_code_preserves_existing_destination_state",
+    "tests/test_system_events.py::test_replay_exit_code_refuses_to_guess_when_state_unreadable"
+   ]
+  },
+  {
+   "id": "failed-runs-land-finished",
+   "found": "field report",
+   "fix": "PR #59",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_system_events.py::test_replay_completion_carries_the_run_exit_code",
+    "tests/test_system_events.py::test_terminal_exit_codes",
+    "tests/quality/test_parity_oracle.py::test_state_flip_is_reported_but_crashed_is_allowed",
+    "tests/live/test_edge_cases.py::test_component_run_terminal_states"
+   ]
+  },
+  {
+   "id": "summary-histogram-trimmed",
+   "found": "field report",
+   "fix": "PR #45, #52",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_verify.py::test_server_trimmed_histogram_matches_untyped_legacy_source",
+    "tests/quality/test_parity_oracle.py::test_summary_histogram_trim_is_the_only_allowed_summary_difference"
+   ]
+  },
+  {
+   "id": "only-platform-limits-exit-1",
+   "found": "field report",
+   "fix": "PR #52",
+   "class": "false-success",
+   "status": "fixed",
+   "guards": [
+    "tests/test_migrate.py::test_only_server_enforced_blockers_read_as_complete",
+    "tests/test_migrate.py::test_audit_verdict_and_exit_code_mapping"
+   ]
+  },
+  {
+   "id": "legacy-event-stream-overcount",
+   "found": "field report",
+   "fix": "PR #45",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_system_events.py::test_parseable_shortfall_raises_partial_with_rows",
+    "tests/test_system_events.py::test_unparseable_shortfall_still_hard_fails"
+   ]
+  },
+  {
+   "id": "lineage-lost-for-replaced-creator",
+   "found": "lab validation",
+   "fix": "PR #49",
+   "class": "identity-mapping",
+   "status": "fixed",
+   "guards": [
+    "tests/test_artifacts.py::test_lineage_replays_output_edge_for_replaced_creator_run",
+    "tests/test_artifacts.py::test_import_artifact_resumes_replaced_creator_under_repair_id"
+   ]
+  },
+  {
+   "id": "silent-sdk-upload-failure",
+   "found": "lab validation",
+   "fix": "PR #8",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_sdk_logs.py::test_failed_uploads_are_reported_per_task_with_file_names"
+   ]
+  },
+  {
+   "id": "duplicate-run-pagination",
+   "found": "large-project test",
+   "fix": "39771fd",
+   "class": "truncation",
+   "status": "fixed",
+   "guards": [
+    "tests/test_partitions.py::test_planner_refuses_duplicate_pagination"
+   ]
+  },
+  {
+   "id": "config-float-round-trip",
+   "found": "lab validation",
+   "fix": "d08cb67 (shipped untested)",
+   "class": "tolerance-masks-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_bug_class_guards.py::test_config_float_tolerance_in_both_directions"
+   ]
+  },
+  {
+   "id": "absolute-6-decimal-rounding",
+   "found": "gap audit 2026-10-15: round(v, 6) verifies 1e-7 == 4e-7 (values below 5e-7 collapse to 0.0)",
+   "fix": null,
+   "class": "tolerance-masks-drift",
+   "status": "open",
+   "guards": [
+    "tests/test_media.py::test_float_tolerance_never_hides_drift_in_small_values",
+    "tests/test_media.py::test_float_tolerance_keeps_event_timestamps_distinct"
+   ],
+   "next": "replace digest-of-rounded-rows with a structured per-value comparison (math.isclose at float32 epsilon; exact _timestamp/_runtime). A significant-digit rounding attempt was reverted: it bucketed event timestamps to 10,000 s and still split float32 noise at bucket boundaries"
+  },
+  {
+   "id": "run-file-digest-always-none",
+   "found": "gap audit 2026-10-15: run files verified by size only",
+   "fix": "this change",
+   "class": "verify-compares-nothing",
+   "status": "fixed",
+   "guards": [
+    "tests/test_runs.py::test_run_file_same_size_content_change_is_caught",
+    "tests/test_runs.py::test_file_md5_matches_wandb_base64_format"
+   ]
+  },
+  {
+   "id": "registry-graphql-no-retry",
+   "found": "bug-class review 2026-10-15 (same class as filestream-429-abort)",
+   "fix": "this change",
+   "class": "retry-bypass",
+   "status": "fixed",
+   "guards": [
+    "tests/test_registry.py::test_registry_query_retries_rate_limits_and_succeeds",
+    "tests/test_registry.py::test_registry_mutation_retries_429_but_never_an_ambiguous_5xx",
+    "tests/test_registry.py::test_registry_retry_is_bounded_even_when_every_reply_says_retry_after"
+   ]
+  },
+  {
+   "id": "undocumented-flags",
+   "found": "drift test 2026-10-15: 7 flags, 3 registry commands, 4th destructive flag",
+   "fix": "this change",
+   "class": "docs-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_docs_drift.py::test_every_flag_is_documented_in_its_command_section",
+    "tests/quality/test_docs_drift.py::test_every_command_is_in_the_agents_contract"
+   ]
+  },
+  {
+   "id": "untrusted-paths-and-uris",
+   "found": "security review",
+   "fix": "PR #5, #6",
+   "class": "untrusted-input",
+   "status": "fixed",
+   "guards": [
+    "tests/test_untrusted_data.py"
+   ]
+  },
+  {
+   "id": "run-group-tags-lost",
+   "found": "field report 2026-10-15 (subset of runs)",
+   "fix": null,
+   "class": "server-semantics",
+   "status": "open",
+   "guards": [
+    "tests/quality/test_parity_oracle.py::test_dropped_group_job_type_and_tags_are_reported",
+    "tests/live/test_edge_cases.py::test_component_run_metadata_group_job_type_tags"
+   ],
+   "next": "root cause unknown; add repair-run-metadata (non-destructive) and reproduce with the live suite"
+  },
+  {
+   "id": "media-dead-reference-passes-verify",
+   "found": "gap audit 2026-10-15",
+   "fix": null,
+   "class": "silent-loss",
+   "status": "open",
+   "guards": [],
+   "next": "verify must read media_manifest.json errors; a raw source placeholder on the target must fail (media.py:240-249, 411-413, 1040)"
+  },
+  {
+   "id": "skip-errors-artifacts-vanish",
+   "found": "gap audit 2026-10-15 (contradicts docs/commands.md)",
+   "fix": null,
+   "class": "silent-loss",
+   "status": "open",
+   "guards": [
+    "tests/quality/test_bug_class_guards.py::test_every_failure_export_records_is_consumed_by_verify_or_audit"
+   ],
+   "next": "verify-artifacts must fail on manifest.failed_artifact_exports"
+  },
+  {
+   "id": "failed-runs-invisible-to-verify",
+   "found": "gap audit 2026-10-15",
+   "fix": null,
+   "class": "silent-loss",
+   "status": "open",
+   "guards": [
+    "tests/quality/test_bug_class_guards.py::test_every_failure_export_records_is_consumed_by_verify_or_audit"
+   ],
+   "next": "verify-runs/audit must fail on manifest.failed_runs"
+  },
+  {
+   "id": "console-logs-count-only",
+   "found": "gap audit 2026-10-15",
+   "fix": null,
+   "class": "verify-compares-nothing",
+   "status": "open",
+   "guards": [],
+   "next": "compare line content (digest), and fail when console_logs_manifest records an export error"
+  },
+  {
+   "id": "registry-unpaginated",
+   "found": "gap audit 2026-10-15",
+   "fix": null,
+   "class": "truncation",
+   "status": "open",
+   "guards": [
+    "tests/quality/test_bug_class_guards.py::test_no_new_graphql_connection_without_pagination"
+   ],
+   "next": "paginate artifactCollections/artifactMemberships/teams/integrations"
+  },
+  {
+   "id": "run-notes-not-verified",
+   "found": "gap audit 2026-10-15",
+   "fix": null,
+   "class": "verify-compares-nothing",
+   "status": "open",
+   "guards": [],
+   "next": "add notes to _verify_run; the oracle already compares it"
+  },
+  {
+   "id": "import-reports-sweeps-exit-0",
+   "found": "bug-class guard 2026-10-15 (same class as import-artifacts-exit-0)",
+   "fix": null,
+   "class": "false-success",
+   "status": "open",
+   "guards": [
+    "tests/quality/test_bug_class_guards.py::test_no_new_command_that_can_only_exit_zero"
+   ],
+   "next": "decide: exit 1 on per-item failures like import-runs/import-artifacts (documented contract change)"
+  },
+  {
+   "id": "artifact-slot-prediction",
+   "found": "max-effort review 2026-10-15 (reproduced by 4 reviewers): the first #61 design predicted target slots (previous+1) and trusted mapping entries without the target",
+   "fix": "this change",
+   "class": "identity-mapping",
+   "status": "fixed",
+   "guards": [
+    "tests/test_artifacts.py"
+   ],
+   "note": "stale applied entries after --replace-target-sequence let v1 land at v0; pre-filled targets were refused forever; --skip-errors holes shifted later versions silently; registry linked failed imports to guessed slots. Now: ordered digest alignment against the target listing; failed exports block later versions; collection mapping invalidated on replace; registry reads applied entries only"
+  },
+  {
+   "id": "retry-after-zero-tight-loop",
+   "found": "full scan 2026-10-15: 429 + Retry-After: 0 resent ~1.9M POSTs/s until the filestream budget ran out",
+   "fix": "this change",
+   "class": "retry-bypass",
+   "status": "fixed",
+   "guards": [
+    "tests/test_system_events.py::test_filestream_retry_after_zero_does_not_tight_loop",
+    "tests/test_pressure.py::test_retry_wait_never_shortens_our_backoff",
+    "tests/test_pressure.py::test_retry_after_non_finite_values_are_ignored"
+   ]
+  },
+  {
+   "id": "registry-retry-unbounded-wait",
+   "found": "max-effort review 2026-10-15: Retry-After honored with no deadline (13 x 3600s = 13h per call)",
+   "fix": "this change",
+   "class": "retry-bypass",
+   "status": "fixed",
+   "guards": [
+    "tests/test_registry.py::test_registry_retry_never_waits_past_the_budget",
+    "tests/test_registry.py::test_registry_read_retries_dropped_connections_but_write_does_not",
+    "tests/test_registry.py::test_mutation_detection_skips_comments_and_fragments"
+   ]
+  },
+  {
+   "id": "run-file-partial-download-uploaded",
+   "found": "full scan 2026-10-15: a failed run-file download left partial bytes that import uploaded; verify never saw the file",
+   "fix": "this change",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_runs.py::test_run_file_download_checks_source_md5_and_never_keeps_partial_bytes"
+   ]
+  },
+  {
+   "id": "run-file-path-traversal",
+   "found": "full scan 2026-10-15: source run-file names joined unchecked (code/../../x)",
+   "fix": "this change",
+   "class": "untrusted-input",
+   "status": "fixed",
+   "guards": [
+    "tests/test_runs.py::test_run_file_names_cannot_escape_the_bundle"
+   ]
+  },
+  {
+   "id": "new-collection-404-not-recognized",
+   "found": "live suite 2026-10-15: every NEW target collection failed with 'HTTP 404: can't find artifact collection' (the not-found check matched wording, not the status; unit fakes never used the real message)",
+   "fix": "this change",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_artifacts.py::test_new_target_collection_404_is_an_empty_listing_not_an_error",
+    "tests/test_artifacts.py::test_not_found_is_keyed_on_http_404_and_other_errors_fail_closed",
+    "tests/live/test_edge_cases.py::test_migrate_proves_exact_parity"
+   ]
+  },
+  {
+   "id": "logged-by-error-stored-as-data",
+   "found": "full scan (A6), reproduced by the live suite 2026-10-15: a transient 'WandbAPI is not initialized' from logged_by() under parallel export was written into the bundle as the producer; import refused the artifact",
+   "fix": "this change",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_artifacts.py::test_transient_logged_by_failure_is_retried_not_stored",
+    "tests/test_artifacts.py::test_persistent_logged_by_failure_fails_the_export"
+   ]
+  },
+  {
+   "id": "latest-alias-taken-by-later-version",
+   "found": "live suite 2026-10-15: the source's `latest` sat on v0 (old content re-logged dedupes onto v0 and moves `latest` back); importing v1 afterwards moved `latest` to v1 on the target",
+   "fix": "this change",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_artifacts.py::test_latest_alias_is_restored_after_a_later_version_takes_it",
+    "tests/live/test_edge_cases.py::test_component_artifacts"
+   ]
+  },
+  {
+   "id": "required-ci-check-renamed",
+   "found": "retest 2026-10-20: the main-branch ruleset requires a check named `test`; 0.2.0's CI renamed the job to `gate`, so the required check would never report and no PR could merge",
+   "fix": "this change",
+   "class": "false-success",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_ci_required_check.py::test_required_check_job_exists_and_runs_the_full_gate"
+   ]
+  },
+  {
+   "id": "abort-returns-before-killed-worker-exits",
+   "found": "retest 2026-10-20: CI 3.11 flaked test_real_spawn_cancellation_terminates_workers; root cause: _abort_partition_executor sent SIGKILL to a worker that ignored SIGTERM and returned without waiting, so a worker could still be writing to the target after migrate stopped",
+   "fix": "this change",
+   "class": "false-success",
+   "status": "fixed",
+   "guards": [
+    "tests/test_migrate.py::test_abort_waits_for_a_killed_worker_to_be_reaped",
+    "tests/test_migrate.py::test_real_spawn_cancellation_terminates_workers"
+   ]
+  },
+  {
+   "id": "system-events-intermittent-partial-points",
+   "found": "retest 2026-10-20, single-instance live run: tagged/producer target held 96/84 of 168/144 source measurements across equal row counts; NOT reproducible (re-run 11/11 passed). Every tool step isolated live was lossless (replay plain + densified rows, import-runs, resume+finish, resume+log_artifact). The SOURCE run's events kept changing hours later (168->180 points) with no tool involved: server-side materialization in flight at export/verify time",
+   "fix": null,
+   "class": "server-semantics",
+   "status": "open",
+   "guards": [
+    "tests/live/test_edge_cases.py::test_component_runs"
+   ],
+   "next": "(1) verify: apply the settle window when the target has fewer measurement points than the bundle even at equal row counts (today only fewer ROWS waits); (2) export: re-read system events until two reads agree (or eventsLineCount AND point count are stable) before staging; add a unit test for each and re-run the live suite repeatedly to confirm"
+  },
+  {
+   "id": "run-table-row-cap-silent-truncation",
+   "found": "migration loop iter-3/4: SDK-replayed >10,000-row no-media tables landed truncated; verify-project flagged it",
+   "fix": "stage run_table artifact when the run-file copy is missing/malformed/at Table.MAX_ROWS",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_media.py::test_table_artifact_staging_by_copy_state",
+    "tests/test_media.py::test_rebuild_table_reconstructs_all_rows_from_staged_copy",
+    "tests/live/test_edge_cases.py::test_component_runs"
+   ]
+  },
+  {
+   "id": "run-table-version-bound-to-wrong-path",
+   "found": "PR #68 review: deduped repeated logs leave fewer run_table versions than run-file paths, so version-index matching bound the wrong version to a step",
+   "fix": "resolve each placeholder's artifact_path to the exact version; unresolved plain tables keep the run-file copy (skipped)",
+   "class": "identity-mapping",
+   "status": "fixed",
+   "guards": [
+    "tests/test_media.py::test_table_artifact_repeated_contents_stage_each_step_by_ref",
+    "tests/test_media.py::test_table_artifact_stages_ref_named_version_over_positional",
+    "tests/test_media.py::test_plain_table_unresolved_ref_is_not_overlaid",
+    "tests/test_media.py::test_table_artifact_ref_pressure_escalates",
+    "tests/test_runs.py::test_table_artifact_refs_collected_from_history_and_summary",
+    "tests/live/test_edge_cases.py::test_component_runs"
+   ]
+  },
+  {
+   "id": "wandb-core-timeout-not-pressure",
+   "found": "PR #75 review (wandb 0.31.1 upgrade): wandb-core retries 429/5xx past the SDK's wait, so callers got a status-less 'did not respond in time' error and importers moved on instead of stopping",
+   "fix": "classify that wandb-core timeout as 504 server pressure in pressure.py",
+   "class": "retry-bypass",
+   "status": "fixed",
+   "guards": [
+    "tests/test_pressure.py::test_wandb_core_service_timeout_is_gateway_pressure",
+    "tests/test_sweeps.py::test_import_stops_on_a_wandb_core_timeout_without_recreating_the_sweep"
+   ]
+  },
+  {
+   "id": "sweep-lookup-error-read-as-deleted",
+   "found": "PR #75 review (wandb 0.31.1 upgrade): find_sweep returned None for any non-pressure error, so a failed read made import-sweeps create a duplicate sweep and repoint the mapping",
+   "fix": "find_sweep returns None only for a definite not-found; verify fails an unreadable sweep under its real cause",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_sweeps.py::test_find_sweep_reports_missing_only_for_a_definite_not_found",
+    "tests/test_sweeps.py::test_verify_fails_an_unreadable_target_sweep_under_its_real_cause"
+   ]
+  },
+  {
+   "id": "sweep-settle-error-aborts-pass",
+   "found": "PR #75 review (wandb 0.31.1 upgrade): an error re-checking one sweep in the pass-2 settle loop aborted import-sweeps and left the other sweeps unfinalized with no error recorded",
+   "fix": "the settle loop records each failing sweep like the main pass and keeps settling the rest; only pressure aborts",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_sweeps.py::test_pass2_settle_records_a_failing_sweep_and_finalizes_the_rest",
+    "tests/test_sweeps.py::test_pass2_settle_pressure_records_the_sweep_then_stops"
+   ]
+  },
+  {
+   "id": "sweep-pass2-listing-lag",
+   "found": "PR #75 review (wandb 0.31.1 upgrade): right after import-runs the target runs listing lags, so pass 2 skipped finalizing sweep states, and could report natively created members as needs-recreate (advising the destructive --recreate cycle)",
+   "fix": "pass 2 re-checks awaiting-runs and needs-recreate sweeps whose members the run mapping records as imported, for up to the settle window, and names the ones still lagging",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_sweeps.py::test_import_pass2_waits_for_lagging_runs_listing_before_finalizing_state",
+    "tests/test_sweeps.py::test_pass2_settles_imported_native_members_a_stale_listing_shows_unattached",
+    "tests/test_sweeps.py::test_pass2_names_sweeps_still_lagging_instead_of_sending_to_import_runs"
+   ]
+  },
+  {
+   "id": "sweep-pending-state-refused",
+   "found": "prod migration test 2026-11-24 (PR #75 branch): a FINISHED source sweep stayed PENDING on the target because servers with the sweep state machine accept only a cancel from PENDING; PAUSED never replayed anywhere because the SDK refuses to pause a PENDING sweep",
+   "fix": "when the direct change from PENDING is refused, start the sweep with createAgent, then set the source state",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_sweeps.py::test_finalize_starts_a_pending_sweep_with_an_agent_only_when_refused",
+    "tests/test_sweeps.py::test_finalize_after_an_interrupted_start_registers_no_second_agent",
+    "tests/test_sweeps.py::test_finalize_accepts_a_state_change_that_landed_despite_an_error",
+    "tests/test_sweeps.py::test_real_sweep_connector_starts_a_sweep_by_registering_an_agent"
+   ]
+  },
+  {
+   "id": "abort-terminate-workers-returns-before-exit",
+   "found": "Python 3.14/3.15 support: _abort_partition_executor returned immediately after calling Python 3.14's ProcessPoolExecutor.terminate_workers(), which sends SIGTERM and clears _processes without joining or escalating to SIGKILL",
+   "fix": "snapshot _processes before calling terminate_workers() and fall through to the bounded join, SIGKILL escalation, and reap wait",
+   "class": "false-success",
+   "status": "fixed",
+   "guards": [
+    "tests/test_migrate.py::test_abort_waits_and_reaps_after_terminate_workers",
+    "tests/test_migrate.py::test_real_spawn_cancellation_terminates_workers"
+   ]
+  },
+  {
+   "id": "abort-manager-thread-reap-race",
+   "found": "CI Python 3.11 matrix: _ExecutorManagerThread and _abort_partition_executor raced on os.waitpid() inside Popen.poll(), causing process.kill() to raise ProcessLookupError and return while is_alive() still reported True until the manager thread stored returncode",
+   "fix": "snapshot _executor_manager_thread before shutdown()/terminate_workers() and join it (bounded) after reaping worker processes",
+   "class": "false-success",
+   "status": "fixed",
+   "guards": [
+    "tests/test_migrate.py::test_abort_joins_executor_manager_thread_after_reap_race",
+    "tests/test_migrate.py::test_real_spawn_cancellation_terminates_workers"
+   ]
+  },
+  {
+   "id": "run-table-artifact-row-limit",
+   "found": "external migration gap analysis: a run_table artifact holding more rows than wandb.Table.MAX_ARTIFACT_ROWS (200,000) cannot be relogged under the default cap. Import silently cut the staged rows (target nrows = len(data), so verify passed the loss); a source that had itself hit the cap stored only 200,000 rows, so verify failed a run that lost nothing relative to the source",
+   "fix": "import raises MAX_ARTIFACT_ROWS to fit the staged row count (never lowers); export records the source artifact's stored row count in media_manifest.json; verify rewrites expected nrows to the recorded stored count and reports tables_capped_on_source. Related: run-table-row-cap-silent-truncation",
+   "class": "truncation",
+   "status": "fixed",
+   "guards": [
+    "tests/test_media.py::test_rebuild_table_raises_artifact_row_cap_for_over_cap_data",
+    "tests/test_media.py::test_rebuild_incremental_table_raises_artifact_row_cap",
+    "tests/test_media.py::test_table_artifact_staging_records_source_rows",
+    "tests/test_runs.py::test_verify_absorbs_source_artifact_row_cap",
+    "tests/test_runs.py::test_verify_flags_target_rows_below_stored",
+    "tests/test_runs.py::test_verify_flags_uncapped_table_without_recorded_rows",
+    "tests/test_runs.py::test_verify_flags_stored_below_artifact_cap",
+    "tests/quality/test_bug_class_guards.py::test_table_with_data_is_built_through_import_helper",
+    "tests/quality/test_parity_oracle.py::test_source_capped_table_nrows_is_not_a_diff",
+    "tests/quality/test_parity_oracle.py::test_truncated_target_table_is_reported_even_when_source_capped",
+    "tests/quality/test_parity_oracle.py::test_sub_cap_source_artifact_keeps_nrows_a_diff",
+    "tests/live/test_edge_cases.py::test_bug_table_over_artifact_cap_keeps_every_row",
+    "tests/live/test_edge_cases.py::test_bug_table_capped_on_source_verifies_clean"
+   ]
+  },
+  {
+   "id": "run-table-shorter-artifact-overwrote-longer-copy",
+   "found": "PR #80 review: artifact staging overwrote a longer run-file copy with a capped artifact copy and recorded only the shorter count, so the verify row waiver excused rows the source still had",
+   "fix": "staging keeps the run-file copy only for ref-matched plain tables when it is strictly longer than a cap-shaped artifact, and records the kept count",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_media.py::test_longer_run_file_copy_is_not_overwritten_by_shorter_artifact",
+    "tests/test_media.py::test_shorter_run_file_copy_is_replaced_by_artifact"
+   ]
+  },
+  {
+   "id": "positional-table-match-earned-row-waiver",
+   "found": "PR #80 review: positional fallback staging recorded the artifact's row count, so a wrong-version deduplicated match could pass verify as source truncation",
+   "fix": "the media manifest records rows only for tables matched by their resolved artifact_path reference",
+   "class": "identity-mapping",
+   "status": "fixed",
+   "guards": [
+    "tests/test_media.py::test_positional_fallback_records_no_rows",
+    "tests/test_media.py::test_table_artifact_staging_omits_rows_on_positional_entries"
+   ]
+  },
+  {
+   "id": "serialized-array-columns-earned-row-waiver",
+   "found": "PR #80 review: tables whose ndarray columns the SDK serialized to media/serialized_data/*.npz rebuild with null cells, yet the stored row count still waived the nrows mismatch",
+   "fix": "Validate serialized array sidecars before staging; an unreadable sidecar records a staging error and no row waiver.",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_media.py::test_unreadable_array_columns_get_no_row_waiver"
+   ]
+  },
+  {
+   "id": "incremental-delta-nrows-read-as-source-cap",
+   "found": "PR #80 review: the parity oracle applied the source-cap rewrite to incremental-table placeholders, whose nrows is cumulative against one increment's stored rows",
+   "fix": "the oracle caps nrows only for table-file placeholders",
+   "class": "tolerance-masks-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_parity_oracle.py::test_incremental_table_nrows_is_not_source_capped"
+   ]
+  },
+  {
+   "id": "media-table-run-file-copy-kept-over-artifact",
+   "found": "PR #80 review: the longer-copy rule kept a media table's run-file copy over its artifact, losing the artifact's media-file cell references (run-file media cells degrade to class-name strings)",
+   "fix": "the keep rule applies only to ref-matched plain tables; media tables always stage the artifact, and record no rows when the run file was strictly longer so the lost rows stay visible to verify",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_media.py::test_media_table_tie_stages_artifact_cells",
+    "tests/test_media.py::test_media_table_longer_run_file_stages_artifact_without_rows"
+   ]
+  },
+  {
+   "id": "positional-overlay-tie-kept-earlier-version",
+   "found": "PR #80 review: applying the keep rule to positional fallback let an earlier staged artifact block a later candidate for the same path",
+   "fix": "positional fallback staging always overlays unconditionally, preserving the later-wins ordering",
+   "class": "identity-mapping",
+   "status": "fixed",
+   "guards": [
+    "tests/test_media.py::test_positional_fallback_later_candidate_always_wins"
+   ]
+  },
+  {
+   "id": "parity-oracle-ignored-preserved-run-file-rows",
+   "found": "PR #80 review: the parity oracle expected only a capped artifact's row count while the importer stages a strictly longer run-file copy instead, so preserved rows read as drift",
+   "fix": "the oracle expects the run-file count (capped at logged nrows) and compares run-file data when the source copy is strictly longer than a capped artifact",
+   "class": "tolerance-masks-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_parity_oracle.py::test_longer_source_run_file_copy_is_the_expected_count"
+   ]
+  },
+  {
+   "id": "serialized-npz-cells-import-as-nulls",
+   "found": "PR #80 review: a staged run_table artifact whose ndarray columns the SDK serialized to media/serialized_data/*.npz carries null cells and rebuild imports them as nulls (the run file holds the values inline, but staging it changes file timestamps and drops the positional fallback)",
+   "fix": "Restore numeric array cells from validated NPZ sidecars before rebuilding regular tables; deep verification and the independent SDK-based oracle compare restored values.",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_table_artifact_content.py::test_rebuild_restores_sdk_array_cells",
+    "tests/test_table_artifact_content.py::test_bad_array_sidecars_never_rebuild_as_nulls",
+    "tests/quality/test_parity_oracle.py::test_oracle_decodes_real_sdk_arrays",
+    "tests/quality/test_bug_class_guards.py::test_equal_json_nulls_do_not_prove_serialized_table_parity",
+    "tests/live/test_edge_cases.py::test_bug_table_arrays_and_deep_artifact_verification"
+   ]
+  },
+  {
+   "id": "parity-oracle-run-file-expectation-masked-lost-media",
+   "found": "PR #80 review: the parity oracle substituted the longer source run-file copy as expected data and applied the cap waiver for media and serialized-column tables, accepting the run file's class-name cell strings where the staged artifact's images may have failed",
+   "fix": "the oracle shares the importer's keep predicate and manifest-derived traits, so the run file is the expectation only for plain tables it would keep; media and serialized tables keep the artifact expectation and the logged nrows (no waiver when the importer records no rows)",
+   "class": "tolerance-masks-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_parity_oracle.py::test_media_table_longer_run_file_keeps_logged_expectation",
+    "tests/quality/test_parity_oracle.py::test_serialized_table_artifact_is_expected_with_logged_nrows",
+    "tests/quality/test_parity_oracle.py::test_artifact_traits_read_the_manifest_not_a_download"
+   ]
+  },
+  {
+   "id": "deep-table-verification-uses-truncated-preview",
+   "found": "PR #80 review: deep verification compared a full staged source table against the target run-file preview, falsely failing successful imports beyond 10000 rows.",
+   "fix": "For artifact-staged tables, resolve and read the exact target artifact and its sidecars; resolution failures are mismatches, and run-file-only bundles keep run-file comparison.",
+   "class": "tolerance-masks-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/test_table_artifact_content.py::test_deep_plain_table_uses_full_artifact_beyond_preview",
+    "tests/test_table_artifact_content.py::test_deep_artifact_read_failure_does_not_fall_back_to_run_file",
+    "tests/test_table_artifact_content.py::test_deep_run_file_only_bundle_keeps_run_file_comparison",
+    "tests/live/test_edge_cases.py::test_bug_table_arrays_and_deep_artifact_verification"
+   ]
+  },
+  {
+   "id": "matching-array-nans-fail-deep-verification",
+   "found": "PR #80 review: identical NPZ array values containing NaN failed deep verification because ordinary equality treats independently decoded NaNs as unequal.",
+   "fix": "Compare table cells recursively, treating corresponding numeric NaNs as equal while retaining mismatches for finite, string, null and infinity replacements.",
+   "class": "tolerance-masks-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/test_table_artifact_content.py::test_deep_array_nan_matches_only_nan",
+    "tests/quality/test_bug_class_guards.py::test_table_nan_tolerance_preserves_real_differences",
+    "tests/live/test_edge_cases.py::test_bug_table_arrays_and_deep_artifact_verification"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Job id stays `test`: it is the status check the repo ruleset ("Enforce
+    # Maintainer Review & CI") REQUIRES on main. Renaming it would leave the
+    # required check pending forever and block every merge.
+    # Runs the same gate as the pre-commit hook: lock check, lint, tests with
+    # coverage, and the coverage gate (module floors, every command and
+    # option tested, changed lines covered, bug-class guards, ratchets).
+    runs-on: ubuntu-26.04-2-cores
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the changed-lines rule needs the merge base
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version-file: .python-version
+      - name: Install
+        run: uv sync
+      - name: Quality gate
+        env:
+          # PRs compare against their base; a push against the commit before
+          # the WHOLE push (github.event.before), not just the tip's parent,
+          # falling back to HEAD~1 for a new branch (all-zero before).
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before || 'HEAD~1') }}
+        run: scripts/check.sh
+
+  test-matrix:
+    # pyproject supports 3.11-3.15; the gate job covers .python-version.
+    runs-on: ubuntu-26.04-2-cores
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.14", "3.15"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: uv sync
+      - name: Test
+        run: |
+          uv run python -c "import os, sys; expected = os.environ['UV_PYTHON']; actual = f'{sys.version_info.major}.{sys.version_info.minor}'; assert actual == expected, f'expected Python {expected}, got {actual}'"
+          uv run pytest -q
+
+  reuse:
+    runs-on: ubuntu-26.04-2-cores
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: REUSE lint
+        run: uvx --from 'reuse[charset-normalizer]==6.2.0' reuse lint
+
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04-2-cores
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check Signed-off-by trailers
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=0
+          for sha in $(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}"); do
+            if ! git log -1 --format=%B "$sha" | grep -qi '^Signed-off-by: '; then
+              echo "::error::commit $sha is missing a Signed-off-by trailer (see CONTRIBUTING.md)"
+              missing=1
+            fi
+          done
+          exit "$missing"

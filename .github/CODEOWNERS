@@ -1,0 +1,4 @@
+# This file defines the owners of paths in this repository.
+# For more information, see: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+*       @wandb/metrics-team @jxu-ship-it

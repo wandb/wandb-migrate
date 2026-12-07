@@ -103,6 +103,39 @@ def test_patchless_files_require_proof_of_unchanged_content(status, unchanged):
         gh.request.assert_called_once_with(f"contents/{name}?ref={'b' * 40}")
 
 
+def test_audit_fails_for_sensitive_line_removed_before_the_pr_head():
+    raw = "synthetic" + "@" + "mail.test"
+    first = "b" * 40
+    pr = {"head": {"sha": HEAD}, "base": {"sha": "c" * 40, "ref": "main"},
+          "draft": False, "state": "open", "title": "Fixture PR", "body": "",
+          "changed_files": 0, "commits": 2}
+    rows = [{"sha": commit, "commit": {"message": "Update fixture"}} for commit in (first, HEAD)]
+    gh = Mock()
+    gh.request.return_value = pr
+    gh.pages.side_effect = [[], rows]
+    added = {"filename": "fixture.txt", "additions": 1, "patch": f"@@ -0,0 +1 @@\n+{raw}"}
+    removed = {"filename": "fixture.txt", "additions": 0, "patch": f"@@ -1 +0,0 @@\n-{raw}"}
+    gh.commit_files.side_effect = [([added], "c" * 40), ([removed], first)]
+    findings = audit.audit(gh, 1, set(), expected_head=HEAD, run_url="https://example.org/run")
+    assert [(f.kind, f.location) for f in findings] == [("email", f"fixture.txt:1 (commit {first})")]
+    assert raw not in audit.render_summary(findings)
+    assert [call.args[1] for call in gh.status.call_args_list] == ["pending", "failure"]
+
+
+def test_commit_diff_paginates_and_rejects_incomplete_totals():
+    files = [{"filename": f"fixture-{i}.txt", "additions": 1, "deletions": 0} for i in range(101)]
+    github = audit.GitHub("fixture")
+    first = {"stats": {"additions": 101, "deletions": 0}, "parents": [{"sha": HEAD}], "files": files[:100]}
+    github.request = Mock(side_effect=[first, {"files": files[100:]}])
+    assert github.commit_files(HEAD) == (files, HEAD)
+    assert [call.args[0] for call in github.request.call_args_list] == [
+        f"commits/{HEAD}?per_page=100&page={i}" for i in (1, 2)
+    ]
+    github.request = Mock(side_effect=[first, {"files": []}])
+    with pytest.raises(ValueError, match="Incomplete commit diff"):
+        github.commit_files(HEAD)
+
+
 @pytest.mark.parametrize("scenario,final", [("clean", "success"), ("finding", "failure"),
                                            ("stale", None), ("truncated", None), ("binary", None)])
 def test_audit_posts_status_on_head_and_fails_closed(tmp_path, scenario, final):

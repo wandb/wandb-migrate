@@ -140,12 +140,14 @@ def scan(text, location, fix, allowlist):
                 yield Finding(kind, location, masked(kind, value), fix)
 
 
-def scan_patch(file, index, allowlist):
+def scan_patch(file, index, allowlist, *, commit=None):
     name = file["filename"]
     # Display paths only when they are plain text and contain no recognized sensitive pattern.
     safe = re.fullmatch(r"[A-Za-z0-9_./ -]+", name) and not any(p.search(name) for p in PATTERNS.values())
     path = name if safe else f"Changed file #{index} (path withheld)"
-    yield from scan(name, f"Changed file #{index} name", "Rename the file without the sensitive value.", allowlist)
+    context = f" (commit {commit})" if commit else ""
+    yield from scan(name, f"Changed file #{index} name{context}",
+                    "Rename the file without the sensitive value.", allowlist)
     patch = file.get("patch")
     if not patch:
         if file.get("status") == "removed" or file.get("same_blob") is True:
@@ -159,7 +161,7 @@ def scan_patch(file, index, allowlist):
         if match := HUNK.match(line):
             line_number = int(match[1])
         elif line.startswith("+") and line_number is not None:
-            yield from scan(line[1:], f"{path}:{line_number}",
+            yield from scan(line[1:], f"{path}:{line_number}{context}",
                             "Replace it with synthetic data and remove it from affected commits.", allowlist)
             line_number += 1
             additions += 1
@@ -202,6 +204,14 @@ def scan_pr(pr, files, commits, allowlist):
                         "Amend the commit message and push the rewritten branch with force-with-lease.", allowlist)
 
 
+def scan_history(github, commits, allowlist):
+    for row in commits:
+        commit = sha(row["sha"])
+        files, first_parent = github.commit_files(commit)
+        for i, file in enumerate(verify_patchless_files(github, files, first_parent), 1):
+            yield from scan_patch(file, i, allowlist, commit=commit)
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -229,6 +239,23 @@ class GitHub:
             raise ValueError("Incomplete API data")
         return rows
 
+    def commit_files(self, commit):
+        files = []
+        for page in range(1, 31):
+            data = self.request(f"commits/{sha(commit)}?per_page=100&page={page}")
+            if page == 1:
+                stats = data["stats"]
+                parents = data["parents"]
+            files.extend(data["files"])
+            if len(data["files"]) < 100:
+                break
+        else:
+            raise ValueError("Commit file limit reached")
+        if (len({f["filename"] for f in files}) != len(files)
+                or any(sum(f[key] for f in files) != stats[key] for key in ("additions", "deletions"))):
+            raise ValueError("Incomplete commit diff")
+        return files, parents[0]["sha"] if parents else None
+
     def status(self, head, state, description, run_url):
         self.request(f"statuses/{sha(head)}", {"context": CONTEXT, "state": state,
                                               "description": description, "target_url": run_url})
@@ -253,7 +280,9 @@ def audit(github, number, allowlist, *, expected_head=None, run_url=None, summar
     if any(needs_blob_check(file) for file in files):
         comparison = github.request(f"compare/{sha(pr['base']['sha'])}...{head}?per_page=1")
         files = list(verify_patchless_files(github, files, comparison["merge_base_commit"]["sha"]))
-    findings = list(scan_pr(pr, files, github.pages(f"{endpoint}/commits", pr["commits"]), allowlist))
+    commits = github.pages(f"{endpoint}/commits", pr["commits"])
+    findings = list(scan_pr(pr, files, commits, allowlist))
+    findings.extend(scan_history(github, commits, allowlist))
     if snapshot(github.request(endpoint)) != snapshot(pr):
         raise ValueError("PR changed during the audit")
     if summary_path:

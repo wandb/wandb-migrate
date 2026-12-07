@@ -58,10 +58,39 @@ engineering contract.
     Never lower a floor or add an entry to `tests/quality/coverage_baseline.json`
     or `tests/quality/bug_class_baseline.json` to make a change pass — both
     are ratchets that only shrink.
-12. **Review before the PR is final.** Run a max-effort code review of
-    `origin/main...HEAD` and fix every confirmed finding.
+12. **Review before pushing and before the PR is final.** Run a max-effort
+    code AND public-hygiene review of the net diff (`origin/main...HEAD`),
+    **every outgoing commit's individual diff, message, and author/committer
+    emails** (`git log -p --diff-merges=separate --format=fuller origin/main..HEAD`),
+    and **the drafted PR title/body** *before* `git push` or `gh pr create` — a leak
+    added in one commit and removed in a later commit, or an existing commit
+    authored with the wrong email, is still published on push even if the net
+    diff or current `git config user.email` looks clean. Rewrite/squash
+    locally before pushing to fix any confirmed finding.
 13. **Never merge, push tags, or publish releases yourself.** Open/update
     the PR; merging and tagging (`vX.Y.Z`) are the maintainer's call.
+
+## Public-repository hygiene (mandatory)
+
+`wandb/wandb-migrate` is a **public open-source repository**. Never write any
+of the following into tracked files, tests, fixtures, `docs/bug-catalog.md`,
+`tests/quality/bug_catalog.json`, commit messages, or PR titles/bodies/comments:
+
+- Real customer, company, or client names, or customer project/dataset/run names
+  (always use generic placeholders such as `acme/vision`, `example.com`,
+  `"field report"`).
+- Internal ticketing URLs or IDs (Atlassian/Jira, Linear), internal chat links
+  or temporary channel names (Slack), internal doc links (Google Docs, Notion),
+  or real staging/customer W&B hostnames. Keep linking strictly one-way (from
+  internal trackers to public GitHub, never the reverse).
+- Citations to non-public repositories or their PRs/issues (under `wandb/`, only
+  public repos `wandb/wandb-migrate`, `wandb/wandb`, and `wandb/weave` may be
+  referenced).
+- Internal-only memos, audit notes, release checklists, local migration bundles,
+  credentials/tokens, presigned URLs, or local home-directory paths.
+- Unintended personal or masked GitHub no-reply email addresses in commits or
+  `Signed-off-by` trailers (maintainers committing on behalf of an organization
+  should configure a repo-local corporate `user.email`).
 
 ## Design rules learned the hard way
 

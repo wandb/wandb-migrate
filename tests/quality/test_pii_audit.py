@@ -63,6 +63,17 @@ def test_birth_date_labels_accept_slash_and_iso_dates(label, date):
     assert date not in audit.render_summary(findings)
 
 
+def test_iban_has_to_pass_mod_97_and_is_masked():
+    number = "GB82" + "WEST" + "1234" + "5698" + "7654" + "32"
+    grouped = " ".join(number[i:i + 4] for i in range(0, len(number), 4))
+    for value in (number, grouped):
+        findings = list(audit.scan(f"IBAN: {value} NOTE", "PR body", "", set()))
+        assert [(f.kind, f.mask) for f in findings] == [("IBAN", "****5432")]
+        assert value not in audit.render_summary(findings)
+        assert not list(audit.scan(value, "PR body", "", {audit.fingerprint("IBAN", number)}))
+    assert not list(audit.scan(number[:-1] + "3", "PR body", "", set()))
+
+
 def test_path_containing_pii_is_not_reprinted():
     email = "synthetic" + "@" + "mail.test"
     file = {"filename": f"data/{email}.txt", "additions": 1, "patch": f"@@ -0,0 +1 @@\n+{email}"}

@@ -22,6 +22,7 @@ PATTERNS = {
     "phone": r"(?<!\d)(?:\+1[ -]?)?(?:\(\d{3}\)[ -]?|\d{3}[ -])\d{3}[ -]\d{4}(?!\d)",
     "government ID": r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)",
     "payment card": r"(?<![\w-])\d(?:[ -]?\d){12,18}(?!\d)",
+    "IBAN": r"(?<!\w)[A-Z]{2}[0-9]{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,4})?)(?!\w)",
     "birth date": (r"""(?i)\b(?:dob|date[ _]of[ _]birth)["'\s]*[:=]\s*["']?"""
                    r"(?P<value>[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}/[0-9]{1,2}/(?:[0-9]{4}|[0-9]{2}))"
                    r"(?![0-9/-])"),
@@ -43,6 +44,28 @@ class Finding:
 
 def digits(value):
     return "".join(char for char in value if char in "0123456789")
+
+
+def normalize_iban(value):
+    return value.replace(" ", "").upper()
+
+
+def valid_iban(value):
+    number = normalize_iban(value)
+    if not 15 <= len(number) <= 34:
+        return False
+    rearranged = number[4:] + number[:4]
+    numeric = "".join(str(ord(c) - ord("A") + 10) if "A" <= c <= "Z" else c for c in rearranged)
+    return int(numeric) % 97 == 1
+
+
+def iban_with_checksum(candidate):
+    # A formatted match can consume a following word. Try group boundaries, longest first.
+    while candidate:
+        if valid_iban(candidate):
+            return candidate
+        candidate = candidate.rpartition(" ")[0]
+    return None
 
 
 def placeholder(kind, value):
@@ -70,6 +93,8 @@ def fingerprint(kind, value):
         value = f"{local}@{domain.lower()}"
     elif kind in {"phone", "government ID", "payment card"}:
         value = digits(value)
+    elif kind == "IBAN":
+        value = normalize_iban(value)
     return hashlib.sha256(f"{kind}\0{value}".encode()).hexdigest()
 
 
@@ -91,6 +116,8 @@ def masked(kind, value):
         return f"{initial}***@{domain}"
     if kind in {"phone", "government ID", "payment card"}:
         return f"****{digits(value)[-4:]}"
+    if kind == "IBAN":
+        return f"****{normalize_iban(value)[-4:]}"
     if kind == "customer data" and len(value) > 1 and value[0].isascii() and value[0].isalpha():
         return f"{value[0]}***"
     return "[withheld]"
@@ -102,6 +129,10 @@ def scan(text, location, fix, allowlist):
         for kind, pattern in PATTERNS.items():
             for match in pattern.finditer(line):
                 value = match.groupdict().get("value") or match.group()
+                if kind == "IBAN":
+                    value = iban_with_checksum(value)
+                    if value is None:
+                        continue
                 key = (kind, value)
                 if key in seen or placeholder(kind, value) or fingerprint(kind, value) in allowlist:
                     continue

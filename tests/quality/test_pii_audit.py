@@ -55,6 +55,14 @@ def test_phone_accepts_no_space_after_parenthesized_area_code():
     assert number not in audit.render_summary(findings)
 
 
+@pytest.mark.parametrize("label,date", [("DOB:", "2/3/2001"), ("date of birth =", "01/02/03"),
+                                        ('"date_of_birth":', "2001-02-03"), ('"dob":', "2001-02-03")])
+def test_birth_date_labels_accept_slash_and_iso_dates(label, date):
+    findings = list(audit.scan(f'{label} "{date}"', "PR body", "", set()))
+    assert [(f.kind, f.mask) for f in findings] == [("birth date", "[withheld]")]
+    assert date not in audit.render_summary(findings)
+
+
 def test_path_containing_pii_is_not_reprinted():
     email = "synthetic" + "@" + "mail.test"
     file = {"filename": f"data/{email}.txt", "additions": 1, "patch": f"@@ -0,0 +1 @@\n+{email}"}

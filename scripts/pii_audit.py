@@ -22,7 +22,9 @@ PATTERNS = {
     "phone": r"(?<!\d)(?:\+1[ -]?)?(?:\(\d{3}\)[ -]?|\d{3}[ -])\d{3}[ -]\d{4}(?!\d)",
     "government ID": r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)",
     "payment card": r"(?<![\w-])\d(?:[ -]?\d){12,18}(?!\d)",
-    "birth date": r"""(?i)\b(?:dob|date of birth)["'\s]*[:=]\s*["']?(?P<value>[0-9-]{8,10})""",
+    "birth date": (r"""(?i)\b(?:dob|date[ _]of[ _]birth)["'\s]*[:=]\s*["']?"""
+                   r"(?P<value>[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}/[0-9]{1,2}/(?:[0-9]{4}|[0-9]{2}))"
+                   r"(?![0-9/-])"),
     "street address": r"(?i)\b\d{1,5} (?:[a-z]+ ){1,4}(?:street|avenue|road|lane|drive)\b",
     "credential": r"\b(?:gh[pousr]_|github_pat_|sk_live_)[a-zA-Z0-9_]{12,}\b",
     "customer data": r"""(?i)\b(?:customer_(?:name|org|entity|email))"\s*:\s*"(?P<value>[^"\r\n]+)""",

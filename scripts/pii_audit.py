@@ -7,6 +7,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 REPO = "wandb/wandb-migrate"
@@ -112,13 +113,16 @@ def scan_patch(file, index, allowlist):
     safe = re.fullmatch(r"[A-Za-z0-9_./ -]+", name) and not any(p.search(name) for p in PATTERNS.values())
     path = name if safe else f"Changed file #{index} (path withheld)"
     yield from scan(name, f"Changed file #{index} name", "Rename the file without the sensitive value.", allowlist)
+    patch = file.get("patch")
+    if not patch:
+        if file.get("status") == "removed" or file.get("same_blob") is True:
+            return
+        raise ValueError("Unscannable changed file")
     if not file["additions"]:
-        if not file.get("patch") and file["status"] not in {"removed", "renamed"}:
-            raise ValueError("Unscannable changed file")
         return
     line_number = None
     additions = 0
-    for line in file["patch"].split("\n"):
+    for line in patch.split("\n"):
         if match := HUNK.match(line):
             line_number = int(match[1])
         elif line.startswith("+") and line_number is not None:
@@ -132,6 +136,20 @@ def scan_patch(file, index, allowlist):
             raise ValueError("Invalid diff")
     if additions != file["additions"]:
         raise ValueError("Incomplete diff")
+
+
+def needs_blob_check(file):
+    return (not file.get("patch") and file.get("status") in {"modified", "renamed", "changed"}
+            and file["additions"] == file["deletions"] == 0)
+
+
+def verify_patchless_files(github, files, base):
+    for file in files:
+        if needs_blob_check(file):
+            path = quote(file.get("previous_filename", file["filename"]), safe="/")
+            previous = github.request(f"contents/{path}?ref={sha(base)}")
+            file = dict(file, same_blob=(previous["sha"] == sha(file["sha"])))
+        yield file
 
 
 def sha(value):
@@ -198,8 +216,11 @@ def audit(github, number, allowlist, *, expected_head=None, run_url=None, summar
         if head != expected_head:
             raise ValueError("Stale head")
         github.status(head, "pending", "PII audit in progress", run_url)
-    findings = list(scan_pr(pr, github.pages(f"{endpoint}/files", pr["changed_files"]),
-                            github.pages(f"{endpoint}/commits", pr["commits"]), allowlist))
+    files = github.pages(f"{endpoint}/files", pr["changed_files"])
+    if any(needs_blob_check(file) for file in files):
+        comparison = github.request(f"compare/{sha(pr['base']['sha'])}...{head}?per_page=1")
+        files = list(verify_patchless_files(github, files, comparison["merge_base_commit"]["sha"]))
+    findings = list(scan_pr(pr, files, github.pages(f"{endpoint}/commits", pr["commits"]), allowlist))
     if snapshot(github.request(endpoint)) != snapshot(pr):
         raise ValueError("PR changed during the audit")
     if summary_path:

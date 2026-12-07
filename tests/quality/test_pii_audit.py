@@ -56,6 +56,27 @@ def test_path_containing_pii_is_not_reprinted():
     assert email not in audit.render_summary(findings)
 
 
+@pytest.mark.parametrize("status,unchanged", [("modified", True), ("renamed", True), ("removed", True),
+                                               ("modified", False), ("renamed", False)])
+def test_patchless_files_require_proof_of_unchanged_content(status, unchanged):
+    file = {"filename": "fixture file.txt", "status": status, "sha": HEAD, "additions": 0, "deletions": 0}
+    if status == "renamed":
+        file["previous_filename"] = "old file.txt"
+    gh = Mock()
+    gh.request.return_value = {"sha": HEAD if unchanged else "c" * 40}
+    verified, = audit.verify_patchless_files(gh, [file], "b" * 40)
+    if unchanged:
+        assert not list(audit.scan_patch(verified, 1, set()))
+    else:
+        with pytest.raises(ValueError, match="Unscannable"):
+            list(audit.scan_patch(verified, 1, set()))
+    if status == "removed":
+        gh.request.assert_not_called()
+    else:
+        name = "old%20file.txt" if status == "renamed" else "fixture%20file.txt"
+        gh.request.assert_called_once_with(f"contents/{name}?ref={'b' * 40}")
+
+
 @pytest.mark.parametrize("scenario,final", [("clean", "success"), ("finding", "failure"),
                                            ("stale", None), ("truncated", None), ("binary", None)])
 def test_audit_posts_status_on_head_and_fails_closed(tmp_path, scenario, final):

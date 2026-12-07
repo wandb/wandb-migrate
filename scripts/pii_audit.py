@@ -1,0 +1,250 @@
+"""Scan PR data without running candidate code or publishing raw findings."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+REPO = "wandb/wandb-migrate"
+API = f"https://api.github.com/repos/{REPO}"
+CONTEXT = "pii-audit"
+SAFE_DOMAINS = {
+    "example.com", "example.org", "example.net", "wandb.com", "coreweave.com",
+    "noreply.github.com", "users.noreply.github.com",
+}
+PATTERNS = {
+    "email": r"(?<![\w.+-])[\w.+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?![\w-]|\.[\w-])",
+    "phone": r"(?<!\d)(?:\+1[ -]?)?(?:\(\d{3}\)|\d{3})[ -]\d{3}[ -]\d{4}(?!\d)",
+    "government ID": r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)",
+    "payment card": r"(?<![\w-])\d(?:[ -]?\d){12,18}(?!\d)",
+    "birth date": r"""(?i)\b(?:dob|date of birth)["'\s]*[:=]\s*["']?(?P<value>[0-9-]{8,10})""",
+    "street address": r"(?i)\b\d{1,5} (?:[a-z]+ ){1,4}(?:street|avenue|road|lane|drive)\b",
+    "credential": r"\b(?:gh[pousr]_|github_pat_|sk_live_)[a-zA-Z0-9_]{12,}\b",
+    "customer data": r"""(?i)\b(?:customer_(?:name|org|entity|email))"\s*:\s*"(?P<value>[^"\r\n]+)""",
+}
+PATTERNS = {name: re.compile(pattern) for name, pattern in PATTERNS.items()}
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+@dataclass(frozen=True)
+class Finding:
+    kind: str
+    location: str
+    mask: str
+    fix: str
+
+
+def digits(value):
+    return "".join(char for char in value if char in "0123456789")
+
+
+def placeholder(kind, value):
+    if kind == "email" or kind == "customer data" and PATTERNS["email"].fullmatch(value):
+        return value.rsplit("@", 1)[1].lower() in SAFE_DOMAINS
+    if kind == "phone":
+        return bool(re.search(r"55501\d{2}$", digits(value)))
+    if kind == "government ID":
+        return value.startswith(("000-", "666-", "9")) or value[4:6] == "00" or value.endswith("-0000")
+    if kind == "payment card":
+        number = digits(value)
+        if number == "4" + "1" * 15 or len(set(number)) < 2 or not 13 <= len(number) <= 19:
+            return True
+        total = 0
+        for i, char in enumerate(reversed(number)):
+            n = int(char) * (2 if i % 2 else 1)
+            total += n - 9 if n > 9 else n
+        return total % 10 != 0
+    return False
+
+
+def fingerprint(kind, value):
+    if kind == "email":
+        local, domain = value.rsplit("@", 1)
+        value = f"{local}@{domain.lower()}"
+    elif kind in {"phone", "government ID", "payment card"}:
+        value = digits(value)
+    return hashlib.sha256(f"{kind}\0{value}".encode()).hexdigest()
+
+
+def load_allowlist(path):
+    entries = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        entry = line.partition("#")[0].strip()
+        if entry:
+            if not re.fullmatch(r"[0-9a-f]{64}", entry):
+                raise ValueError("Invalid allowlist entry")
+            entries.add(entry)
+    return entries
+
+
+def masked(kind, value):
+    if kind == "email" or kind == "customer data" and PATTERNS["email"].fullmatch(value):
+        local, domain = value.rsplit("@", 1)
+        initial = local[0] if len(local) > 1 and local[0].isascii() and local[0].isalnum() else ""
+        return f"{initial}***@{domain}"
+    if kind in {"phone", "government ID", "payment card"}:
+        return f"****{digits(value)[-4:]}"
+    if kind == "customer data" and len(value) > 1 and value[0].isascii() and value[0].isalpha():
+        return f"{value[0]}***"
+    return "[withheld]"
+
+
+def scan(text, location, fix, allowlist):
+    seen = set()
+    for line in text.splitlines():
+        for kind, pattern in PATTERNS.items():
+            for match in pattern.finditer(line):
+                value = match.groupdict().get("value") or match.group()
+                key = (kind, value)
+                if key in seen or placeholder(kind, value) or fingerprint(kind, value) in allowlist:
+                    continue
+                seen.add(key)
+                yield Finding(kind, location, masked(kind, value), fix)
+
+
+def scan_patch(file, index, allowlist):
+    name = file["filename"]
+    # Display paths only when they are plain text and contain no recognized sensitive pattern.
+    safe = re.fullmatch(r"[A-Za-z0-9_./ -]+", name) and not any(p.search(name) for p in PATTERNS.values())
+    path = name if safe else f"Changed file #{index} (path withheld)"
+    yield from scan(name, f"Changed file #{index} name", "Rename the file without the sensitive value.", allowlist)
+    if not file["additions"]:
+        if not file.get("patch") and file["status"] not in {"removed", "renamed"}:
+            raise ValueError("Unscannable changed file")
+        return
+    line_number = None
+    additions = 0
+    for line in file["patch"].split("\n"):
+        if match := HUNK.match(line):
+            line_number = int(match[1])
+        elif line.startswith("+") and line_number is not None:
+            yield from scan(line[1:], f"{path}:{line_number}",
+                            "Replace it with synthetic data and remove it from affected commits.", allowlist)
+            line_number += 1
+            additions += 1
+        elif line.startswith(" ") and line_number is not None:
+            line_number += 1
+        elif line and not line.startswith(("-", "\\")):
+            raise ValueError("Invalid diff")
+    if additions != file["additions"]:
+        raise ValueError("Incomplete diff")
+
+
+def sha(value):
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ValueError("Invalid commit SHA")
+    return value
+
+
+def scan_pr(pr, files, commits, allowlist):
+    for field in ("title", "body"):
+        yield from scan(pr[field] or "", f"PR {field}", f"Remove or replace it in the PR {field}.", allowlist)
+    for i, file in enumerate(files, 1):
+        yield from scan_patch(file, i, allowlist)
+    for row in commits:
+        commit = sha(row["sha"])
+        yield from scan(row["commit"]["message"], f"Commit {commit} message",
+                        "Amend the commit message and push the rewritten branch with force-with-lease.", allowlist)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class GitHub:
+    def __init__(self, token):
+        self.opener = build_opener(NoRedirect)
+        self.headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+                        "X-GitHub-Api-Version": "2022-11-28"}
+
+    def request(self, endpoint, data=None):
+        request = Request(f"{API}/{endpoint}", headers=self.headers)
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+            request.data = json.dumps(data).encode()
+        with self.opener.open(request, timeout=15) as response:
+            return json.load(response)
+
+    def pages(self, endpoint, expected):
+        rows = []
+        for page in range(1, (expected + 99) // 100 + 1):
+            rows.extend(self.request(f"{endpoint}?per_page=100&page={page}"))
+        if len(rows) != expected:
+            raise ValueError("Incomplete API data")
+        return rows
+
+    def status(self, head, state, description, run_url):
+        self.request(f"statuses/{sha(head)}", {"context": CONTEXT, "state": state,
+                                              "description": description, "target_url": run_url})
+
+
+def snapshot(pr):
+    return (pr["head"]["sha"], pr["base"]["sha"], pr["base"]["ref"], pr["draft"],
+            pr["state"], pr["title"], pr["body"])
+
+
+def audit(github, number, allowlist, *, expected_head=None, run_url=None, summary_path=None):
+    endpoint = f"pulls/{number}"
+    pr = github.request(endpoint)
+    head = sha(pr["head"]["sha"])
+    if pr["draft"] or pr["state"] != "open" or pr["base"]["ref"] != "main":
+        raise ValueError("PR is no longer eligible")
+    if run_url:
+        if head != expected_head:
+            raise ValueError("Stale head")
+        github.status(head, "pending", "PII audit in progress", run_url)
+    findings = list(scan_pr(pr, github.pages(f"{endpoint}/files", pr["changed_files"]),
+                            github.pages(f"{endpoint}/commits", pr["commits"]), allowlist))
+    if snapshot(github.request(endpoint)) != snapshot(pr):
+        raise ValueError("PR changed during the audit")
+    if summary_path:
+        summary_path.write_text(render_summary(findings), encoding="utf-8")
+    if run_url:
+        github.status(head, "failure" if findings else "success",
+                      f"PII findings: {len(findings)}; see Details" if findings else "PII audit passed", run_url)
+    return findings
+
+
+def render_summary(findings):
+    if not findings:
+        return "## PII audit\n\nNo PII findings.\n"
+    rows = ["## PII audit", "", "| Type | Location | Masked value | How to fix |",
+            "| --- | --- | --- | --- |"]
+    rows.extend(f"| {f.kind} | `{f.location}` | `{f.mask}` | {f.fix} |" for f in findings)
+    return "\n".join(rows) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pr", type=int, help="Read-only replay of an open PR")
+    args = parser.parse_args()
+    try:
+        github = GitHub(os.environ["GITHUB_TOKEN"])
+        allowlist = load_allowlist(Path(__file__).resolve().parents[1] / ".pii-allowlist")
+        if args.pr is not None:
+            if args.pr < 1:
+                raise ValueError("Invalid PR number")
+            findings = audit(github, args.pr, allowlist)
+            print(render_summary(findings), end="")
+        else:
+            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+            run = os.environ["GITHUB_RUN_ID"]
+            if event["repository"]["full_name"] != REPO or not re.fullmatch(r"[0-9]+", run):
+                raise ValueError("Invalid audit target")
+            pr = event["pull_request"]
+            findings = audit(github, int(pr["number"]), allowlist, expected_head=sha(pr["head"]["sha"]),
+                             run_url=f"https://github.com/{REPO}/actions/runs/{run}",
+                             summary_path=Path(os.environ["GITHUB_STEP_SUMMARY"]))
+        return int(bool(findings))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        print("PII audit did not complete. No passing result was published.")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

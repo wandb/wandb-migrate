@@ -1,0 +1,87 @@
+import importlib.util
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("pii_audit", ROOT / "scripts" / "pii_audit.py")
+audit = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(audit)
+HEAD = "a" * 40
+
+
+def test_reports_each_surface_and_only_masked_values():
+    # .test is reserved; join at runtime so the scanner does not flag its fixture.
+    email = "synthetic" + "@" + "mail.test"
+    other = "demo" + "@" + "mail.test"
+    pr = {"title": f"Contact {email}.", "body": f"Contact {email} and {other}"}
+    files = [{"filename": "demo.txt", "additions": 1,
+              "patch": f"@@ -3,3 +8,3 @@\n context\n-{email}\n+{other}\n end"}]
+    commits = [{"sha": HEAD, "commit": {"message": f"Contact {other}"}}]
+    findings = list(audit.scan_pr(pr, files, commits, set()))
+    assert [(f.kind, f.location, f.mask) for f in findings] == [
+        ("email", "PR title", "s***@mail.test"),
+        ("email", "PR body", "s***@mail.test"),
+        ("email", "PR body", "d***@mail.test"),
+        ("email", "demo.txt:9", "d***@mail.test"),
+        ("email", f"Commit {HEAD} message", "d***@mail.test"),
+    ]
+    summary = audit.render_summary(findings)
+    assert all(text in summary for text in ("Remove or replace it", "synthetic data", "Amend the commit"))
+    assert email not in summary and other not in summary
+
+
+def test_placeholders_and_reviewed_hash(tmp_path):
+    accepted = "synthetic" + "@" + "mail.test"
+    other = "another" + "@" + "mail.test"
+    path = tmp_path / ".pii-allowlist"
+    path.write_text(audit.fingerprint("email", accepted) + "\n", encoding="utf-8")
+    placeholders = [f"sample@{domain}" for domain in (
+        "example.com", "example.org", "example.net", "wandb.com", "coreweave.com", "users.noreply.github.com"
+    )]
+    placeholders += ["202-555-0147", "000-12-3456", "4" + "1" * 15, '{"customer_email": "demo@example.org"}']
+    assert not list(audit.scan("\n".join([*placeholders, accepted]), "PR body", "", audit.load_allowlist(path)))
+    assert [f.mask for f in audit.scan(other, "PR body", "", audit.load_allowlist(path))] == ["a***@mail.test"]
+    path.write_text("not a hash", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid allowlist"):
+        audit.load_allowlist(path)
+
+
+def test_path_containing_pii_is_not_reprinted():
+    email = "synthetic" + "@" + "mail.test"
+    file = {"filename": f"data/{email}.txt", "additions": 1, "patch": f"@@ -0,0 +1 @@\n+{email}"}
+    findings = list(audit.scan_patch(file, 1, set()))
+    assert [f.location for f in findings] == ["Changed file #1 name", "Changed file #1 (path withheld):1"]
+    assert email not in audit.render_summary(findings)
+
+
+@pytest.mark.parametrize("scenario,final", [("clean", "success"), ("finding", "failure"),
+                                           ("stale", None), ("truncated", None), ("binary", None)])
+def test_audit_posts_status_on_head_and_fails_closed(tmp_path, scenario, final):
+    email = "synthetic" + "@" + "mail.test"
+    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+          "draft": False, "state": "open", "title": "Fixture PR",
+          "body": email if scenario == "finding" else "", "changed_files": 1, "commits": 0}
+    latest = dict(pr, body="Changed since scan") if scenario == "stale" else pr
+    additions = 0 if scenario == "binary" else 2 if scenario == "truncated" else 1
+    file = {"filename": "fixture.txt", "status": "added", "additions": additions}
+    if scenario != "binary":
+        file["patch"] = "@@ -0,0 +1 @@\n+synthetic"
+    gh = Mock()
+    gh.request.side_effect = [pr, latest]
+    gh.pages.side_effect = [[file], []]
+    summary = tmp_path / "summary"
+    options = {"expected_head": HEAD, "run_url": "https://github.com/example/repo/actions/runs/1",
+               "summary_path": summary}
+    if final:
+        findings = audit.audit(gh, 1, set(), **options)
+        assert bool(findings) == (final == "failure")
+        assert email not in summary.read_text(encoding="utf-8")
+    else:
+        with pytest.raises(ValueError):
+            audit.audit(gh, 1, set(), **options)
+        assert not summary.exists()
+    assert [(call.args[0], call.args[1], call.args[3]) for call in gh.status.call_args_list] == [
+        (HEAD, state, options["run_url"]) for state in ["pending", *([final] if final else [])]
+    ]

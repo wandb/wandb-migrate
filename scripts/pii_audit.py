@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -200,8 +200,11 @@ def scan_pr(pr, files, commits, allowlist):
         yield from scan_patch(file, i, allowlist)
     for row in commits:
         commit = sha(row["sha"])
-        yield from scan(row["commit"]["message"], f"Commit {commit} message",
-                        "Amend the commit message and push the rewritten branch with force-with-lease.", allowlist)
+        fix = "Amend the commit message and push the rewritten branch with force-with-lease."
+        for finding in scan(row["commit"]["message"], f"Commit {commit} message", fix, allowlist):
+            if finding.kind == "email":
+                finding = replace(finding, fix=f"{fix} Use your GitHub noreply address in Signed-off-by.")
+            yield finding
 
 
 def scan_history(github, commits, allowlist):

@@ -29,6 +29,7 @@ def test_reports_each_surface_and_only_masked_values():
     ]
     summary = audit.render_summary(findings)
     assert all(text in summary for text in ("Remove or replace it", "synthetic data", "Amend the commit"))
+    assert "GitHub noreply address in Signed-off-by" in findings[-1].fix
     assert email not in summary and other not in summary
 
 

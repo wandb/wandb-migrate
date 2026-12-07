@@ -16,6 +16,10 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Changed
 
+- The `pii-audit` merge status stays pending after a clean pattern scan until
+  approval triggers a matching Devin review. GitHub Actions alone publishes
+  the final status.
+
 - Added Python 3.14 and 3.15 support (`requires-python = ">=3.11,<3.16"`,
   updated PyPI classifiers, refreshed transitive dependencies in `uv.lock` for
   `cp314`/`cp315` wheels while keeping `wandb[media]==0.31.1` and

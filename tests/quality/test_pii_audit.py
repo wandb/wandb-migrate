@@ -137,7 +137,7 @@ def test_commit_diff_paginates_and_rejects_incomplete_totals():
         github.commit_files(HEAD)
 
 
-@pytest.mark.parametrize("scenario,final", [("clean", "success"), ("finding", "failure"),
+@pytest.mark.parametrize("scenario,final", [("clean", "pending"), ("finding", "failure"),
                                            ("stale", None), ("truncated", None), ("binary", None)])
 def test_audit_posts_status_on_head_and_fails_closed(tmp_path, scenario, final):
     email = "synthetic" + "@" + "mail.test"
@@ -166,3 +166,114 @@ def test_audit_posts_status_on_head_and_fails_closed(tmp_path, scenario, final):
     assert [(call.args[0], call.args[1], call.args[3]) for call in gh.status.call_args_list] == [
         (HEAD, state, options["run_url"]) for state in ["pending", *([final] if final else [])]
     ]
+    if scenario == "clean":
+        assert gh.status.call_args.args[2] == audit.WAITING
+        assert audit.WAITING in summary.read_text(encoding="utf-8")
+
+
+def dispatch(pr, rows=()):
+    return {
+        "action": audit.DEVIN_EVENT,
+        "sender": {"id": 123},
+        "client_payload": {
+            "pr_number": 1,
+            "head_sha": pr["head"]["sha"],
+            "snapshot_digest": audit.snapshot_digest(pr),
+            "verdict": "fail" if rows else "pass",
+            "findings": list(rows),
+        },
+    }
+
+
+def test_snapshot_digest_is_canonical_and_distinguishes_null_body():
+    pr = {"head": {"sha": HEAD}, "title": "Fixture \u2603", "body": None}
+    encoded = ('["' + HEAD + '","Fixture \\u2603",null]').encode()
+    assert audit.snapshot_digest(pr) == audit.hashlib.sha256(encoded).hexdigest()
+    assert audit.snapshot_digest(pr) != audit.snapshot_digest(dict(pr, body=""))
+
+
+@pytest.mark.parametrize("scenario,final", [
+    ("pass", "success"), ("fail", "failure"), ("pattern-hit", "failure"),
+    ("edited-title", "pending"), ("edited-body", "pending"), ("new-head", "pending"),
+])
+def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario, final):
+    raw = "synthetic" + "@" + "mail.test"
+    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+          "draft": False, "state": "open", "title": "Fixture PR", "body": "",
+          "changed_files": 0, "commits": 0}
+    if scenario == "pattern-hit":
+        pr["body"] = raw
+    rows = [{"type": "name", "location": "fixture.txt:12", "masked_value": "J*** D***"}]
+    event = dispatch(pr, rows if scenario == "fail" else [])
+    if scenario in {"edited-title", "edited-body"}:
+        pr[scenario.removeprefix("edited-")] = "Edited after review"
+    if scenario == "new-head":
+        pr["head"] = {"sha": "c" * 40}
+    number, verdict = audit.dispatch_verdict(event, "123")
+    gh = Mock()
+    gh.request.return_value = pr
+    gh.pages.side_effect = [[], []]
+    summary = tmp_path / "summary"
+    findings = audit.audit(gh, number, set(), devin=verdict,
+                           run_url="https://example.org/run", summary_path=summary)
+    assert [call.args[1] for call in gh.status.call_args_list] == ["pending", final]
+    assert gh.status.call_args.args[0] == pr["head"]["sha"]
+    assert bool(findings) == (final == "failure")
+    rendered = summary.read_text(encoding="utf-8")
+    assert raw not in rendered
+    if scenario == "fail":
+        assert "| name | \x60fixture.txt:12\x60 | \x60J*** D***\x60 | Replace it with synthetic data" in rendered
+
+
+@pytest.mark.parametrize("scenario", [
+    "sender", "unconfigured", "wrong-event", "extra-field", "boolean-number", "bad-digest",
+    "pass-with-findings", "empty-fail", "too-many-findings", "extra-finding-field",
+    "unknown-type", "markdown-location", "raw-location", "raw-mask", "long-mask",
+])
+def test_rejects_untrusted_or_unsafe_dispatch(scenario):
+    raw = "synthetic" + "@" + "example.org"
+    row = {"type": "email", "location": "PR body", "masked_value": "s***@example.org"}
+    event = dispatch({"head": {"sha": HEAD}, "title": "Fixture", "body": None}, [row])
+    payload = event["client_payload"]
+    sender_id = "123"
+    if scenario == "sender":
+        event["sender"]["id"] = 456
+    elif scenario == "unconfigured":
+        sender_id = ""
+    elif scenario == "wrong-event":
+        event["action"] = "fixture"
+    elif scenario == "extra-field":
+        payload["extra"] = "fixture"
+    elif scenario == "boolean-number":
+        payload["pr_number"] = True
+    elif scenario == "bad-digest":
+        payload["snapshot_digest"] = "a" * 63
+    elif scenario == "pass-with-findings":
+        payload["verdict"] = "pass"
+    elif scenario == "empty-fail":
+        payload["findings"] = []
+    elif scenario == "too-many-findings":
+        payload["findings"] *= 41
+    elif scenario == "extra-finding-field":
+        row["fix"] = "fixture"
+    elif scenario == "unknown-type":
+        row["type"] = "fixture"
+    elif scenario == "markdown-location":
+        row["location"] = "PR body|extra"
+    elif scenario == "raw-location":
+        row["location"] = "docs/202-555-0147.txt:1"
+    elif scenario == "raw-mask":
+        row["masked_value"] = raw
+    elif scenario == "long-mask":
+        row["masked_value"] = "s***@" + "x" * 128 + ".test"
+    with pytest.raises(ValueError):
+        audit.dispatch_verdict(event, sender_id)
+
+
+def test_workflow_uses_one_status_and_serializes_both_events():
+    workflow = (ROOT / ".github" / "workflows" / "pii-audit.yml").read_text(encoding="utf-8")
+    assert "\n  pattern-scan:\n    name: pattern-scan\n" in workflow
+    assert "\n  pii-audit:\n" not in workflow
+    assert "\n  repository_dispatch:\n    types: [pii-devin-verdict]\n" in workflow
+    assert "github.event.pull_request.number || github.event.client_payload.pr_number" in workflow
+    assert "cancel-in-progress: false" in workflow

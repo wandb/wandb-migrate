@@ -13,6 +13,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 REPO = "wandb/wandb-migrate"
 API = f"https://api.github.com/repos/{REPO}"
 CONTEXT = "pii-audit"
+DEVIN_EVENT = "pii-devin-verdict"
+WAITING = "Pattern scan clean; waiting for Devin review on approval"
 SAFE_DOMAINS = {
     "example.com", "example.org", "example.net", "wandb.com", "coreweave.com",
     "noreply.github.com", "users.noreply.github.com",
@@ -32,6 +34,20 @@ PATTERNS = {
 }
 PATTERNS = {name: re.compile(pattern) for name, pattern in PATTERNS.items()}
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+COMMIT_LOCATION = re.compile(r"Commit [0-9a-f]{40} message")
+FILE_LOCATION = re.compile(
+    r"(?:File (?P<file>[A-Za-z0-9_./ -]+)|"
+    r"(?P<path>[A-Za-z0-9_./ -]+|Changed file #[1-9][0-9]* \(path withheld\)):[1-9][0-9]{0,8})"
+    r"(?: \(commit [0-9a-f]{40}\))?"
+)
+MASK_FORMATS = {
+    "email": r"[A-Za-z0-9]?\*{3}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",
+    **dict.fromkeys(("phone", "government ID", "payment card"), r"\*{4}[0-9]{4}"),
+    "IBAN": r"\*{4}[A-Z0-9]{4}",
+    "name": r"[A-Za-z]\*{3}(?: [A-Za-z]\*{3}){0,3}",
+    "customer data": r"[A-Za-z]\*{3}",
+}
+DEVIN_KINDS = PATTERNS.keys() | {"name", "run data", "export/log", "screenshot"}
 
 
 @dataclass(frozen=True)
@@ -40,6 +56,13 @@ class Finding:
     location: str
     mask: str
     fix: str
+
+
+@dataclass(frozen=True)
+class DevinVerdict:
+    head: str
+    digest: str
+    findings: tuple[Finding, ...]
 
 
 def digits(value):
@@ -269,14 +292,62 @@ def snapshot(pr):
             pr["state"], pr["title"], pr["body"])
 
 
-def audit(github, number, allowlist, *, expected_head=None, run_url=None, summary_path=None):
+def snapshot_digest(pr):
+    fields = [pr["head"]["sha"], pr["title"], pr["body"]]
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def devin_location_fix(location):
+    if location in {"PR title", "PR body"}:
+        return f"Remove or replace the value in the {location}."
+    if COMMIT_LOCATION.fullmatch(location):
+        return "Amend the commit message and push the rewritten branch with force-with-lease."
+    match = FILE_LOCATION.fullmatch(location)
+    if match:
+        path = match["file"] or match["path"]
+        if not any(pattern.search(path) for pattern in PATTERNS.values()):
+            return "Replace it with synthetic data and remove it from affected commits."
+    raise ValueError("Invalid Devin finding location")
+
+
+def dispatch_verdict(event, sender_id):
+    if (event.get("action") != DEVIN_EVENT or not re.fullmatch(r"[1-9][0-9]*", sender_id)
+            or type(event["sender"]["id"]) is not int or str(event["sender"]["id"]) != sender_id):
+        raise ValueError("Untrusted Devin verdict")
+    payload = event["client_payload"]
+    if not isinstance(payload, dict) or payload.keys() != {"pr_number", "head_sha", "snapshot_digest",
+                                                          "verdict", "findings"}:
+        raise ValueError("Invalid Devin payload")
+    number, head, digest = payload["pr_number"], sha(payload["head_sha"]), payload["snapshot_digest"]
+    verdict, rows = payload["verdict"], payload["findings"]
+    if (type(number) is not int or not 0 < number <= 2**31 - 1
+            or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+            or verdict not in ("pass", "fail") or not isinstance(rows, list)
+            or len(rows) > 40 or bool(rows) != (verdict == "fail")):
+        raise ValueError("Invalid Devin verdict")
+    findings = []
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() != {"type", "location", "masked_value"}:
+            raise ValueError("Invalid Devin finding")
+        kind, location, mask = row["type"], row["location"], row["masked_value"]
+        if (not isinstance(kind, str) or kind not in DEVIN_KINDS
+                or not isinstance(location, str) or len(location) > 256
+                or not isinstance(mask, str) or len(mask) > 128
+                or (mask != "[withheld]" and not re.fullmatch(MASK_FORMATS.get(kind, r"(?!)"), mask))
+                or any(pattern.search(mask) for pattern in PATTERNS.values())):
+            raise ValueError("Invalid Devin finding")
+        findings.append(Finding(kind, location, mask, devin_location_fix(location)))
+    return number, DevinVerdict(head, digest, tuple(findings))
+
+
+def audit(github, number, allowlist, *, expected_head=None, run_url=None, summary_path=None, devin=None):
     endpoint = f"pulls/{number}"
     pr = github.request(endpoint)
     head = sha(pr["head"]["sha"])
     if pr["draft"] or pr["state"] != "open" or pr["base"]["ref"] != "main":
         raise ValueError("PR is no longer eligible")
     if run_url:
-        if head != expected_head:
+        if expected_head is not None and head != expected_head:
             raise ValueError("Stale head")
         github.status(head, "pending", "PII audit in progress", run_url)
     files = github.pages(f"{endpoint}/files", pr["changed_files"])
@@ -286,13 +357,23 @@ def audit(github, number, allowlist, *, expected_head=None, run_url=None, summar
     commits = github.pages(f"{endpoint}/commits", pr["commits"])
     findings = list(scan_pr(pr, files, commits, allowlist))
     findings.extend(scan_history(github, commits, allowlist))
+    matching_verdict = devin is not None and devin.head == head and devin.digest == snapshot_digest(pr)
+    if matching_verdict:
+        findings.extend(devin.findings)
     if snapshot(github.request(endpoint)) != snapshot(pr):
         raise ValueError("PR changed during the audit")
     if summary_path:
-        summary_path.write_text(render_summary(findings), encoding="utf-8")
+        summary = render_summary(findings)
+        if not findings and not matching_verdict:
+            summary = f"## PII audit\n\n{WAITING}.\n"
+        summary_path.write_text(summary, encoding="utf-8")
     if run_url:
-        github.status(head, "failure" if findings else "success",
-                      f"PII findings: {len(findings)}; see Details" if findings else "PII audit passed", run_url)
+        if findings:
+            github.status(head, "failure", f"PII findings: {len(findings)}; see Details", run_url)
+        elif matching_verdict:
+            github.status(head, "success", "PII audit passed", run_url)
+        else:
+            github.status(head, "pending", WAITING, run_url)
     return findings
 
 
@@ -322,8 +403,16 @@ def main():
             run = os.environ["GITHUB_RUN_ID"]
             if event["repository"]["full_name"] != REPO or not re.fullmatch(r"[0-9]+", run):
                 raise ValueError("Invalid audit target")
-            pr = event["pull_request"]
-            findings = audit(github, int(pr["number"]), allowlist, expected_head=sha(pr["head"]["sha"]),
+            event_name = os.environ["GITHUB_EVENT_NAME"]
+            if event_name == "pull_request_target":
+                pr = event["pull_request"]
+                number, expected_head, devin = int(pr["number"]), sha(pr["head"]["sha"]), None
+            elif event_name == "repository_dispatch":
+                number, devin = dispatch_verdict(event, os.environ.get("PII_DEVIN_SENDER_ID", ""))
+                expected_head = None
+            else:
+                raise ValueError("Invalid audit event")
+            findings = audit(github, number, allowlist, expected_head=expected_head, devin=devin,
                              run_url=f"https://github.com/{REPO}/actions/runs/{run}",
                              summary_path=Path(os.environ["GITHUB_STEP_SUMMARY"]))
         return int(bool(findings))

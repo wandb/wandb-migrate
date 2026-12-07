@@ -4,19 +4,25 @@ on:
   pull_request_target:
     branches: [main]
     types: [opened, reopened, synchronize, edited, ready_for_review]
+  repository_dispatch:
+    types: [pii-devin-verdict]
 
 permissions:
   contents: read
   pull-requests: read
   statuses: write
 
-concurrency:
-  group: pii-audit-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
-  pii-audit:
-    if: github.repository == 'wandb/wandb-migrate' && !github.event.pull_request.draft
+  pattern-scan:
+    name: pattern-scan
+    if: >-
+      github.repository == 'wandb/wandb-migrate' &&
+      ((github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+       (github.event_name == 'repository_dispatch' && vars.PII_DEVIN_SENDER_ID != '' &&
+        format('{0}', github.event.sender.id) == vars.PII_DEVIN_SENDER_ID))
+    concurrency:
+      group: pii-audit-${{ github.event.pull_request.number || github.event.client_payload.pr_number }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -27,4 +33,5 @@ jobs:
       - name: Scan pull request data
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          PII_DEVIN_SENDER_ID: ${{ vars.PII_DEVIN_SENDER_ID }}
         run: python3 scripts/pii_audit.py

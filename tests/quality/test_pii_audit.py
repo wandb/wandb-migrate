@@ -48,6 +48,13 @@ def test_placeholders_and_reviewed_hash(tmp_path):
         audit.load_allowlist(path)
 
 
+def test_phone_accepts_no_space_after_parenthesized_area_code():
+    number = "(415)" + "010" + "-1234"
+    findings = list(audit.scan(number, "PR body", "", set()))
+    assert [(f.kind, f.mask) for f in findings] == [("phone", "****1234")]
+    assert number not in audit.render_summary(findings)
+
+
 def test_path_containing_pii_is_not_reprinted():
     email = "synthetic" + "@" + "mail.test"
     file = {"filename": f"data/{email}.txt", "additions": 1, "patch": f"@@ -0,0 +1 @@\n+{email}"}

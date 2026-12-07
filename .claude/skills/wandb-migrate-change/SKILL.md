@@ -59,11 +59,14 @@ engineering contract.
     or `tests/quality/bug_class_baseline.json` to make a change pass — both
     are ratchets that only shrink.
 12. **Review before pushing and before the PR is final.** Run a max-effort
-    code AND public-hygiene review of `origin/main...HEAD`, **every commit
-    message, `git config user.email`, and the drafted PR title/body** *before*
-    `git push` or `gh pr create` — once pushed to a public repo, leaked
-    customer names, internal links, or secrets are exposed immediately even if
-    later amended. Fix every confirmed finding.
+    code AND public-hygiene review of the net diff (`origin/main...HEAD`),
+    **every outgoing commit's individual diff, message, and author/committer
+    emails** (`git log -p --format=fuller origin/main..HEAD`), and **the
+    drafted PR title/body** *before* `git push` or `gh pr create` — a leak
+    added in one commit and removed in a later commit, or an existing commit
+    authored with the wrong email, is still published on push even if the net
+    diff or current `git config user.email` looks clean. Rewrite/squash
+    locally before pushing to fix any confirmed finding.
 13. **Never merge, push tags, or publish releases yourself.** Open/update
     the PR; merging and tagging (`vX.Y.Z`) are the maintainer's call.
 

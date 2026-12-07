@@ -10,7 +10,7 @@ Explain how you verified these changes. Include any logs, commands, or reproduct
 
 ### Checklist
 - [ ] My changes follow the existing style and constraints of this repository.
-- [ ] **Public-repo hygiene:** My code, docs, commit messages, PR title, and PR description contain no customer/client names or project names, no internal URLs/tickets/chat links/staging hosts, no private repo citations, and no credentials, API keys, or local bundles.
+- [ ] **Public-repo hygiene:** My code, docs, every commit (diffs, messages, and author/committer emails), PR title, and PR description contain no customer/client names or project names, no internal URLs/tickets/chat links/staging hosts, no private repo citations, and no credentials, API keys, or local bundles.
 - [ ] I have run `scripts/check.sh` locally and it passes (CI runs the same gate; see `docs/testing.md`).
 - [ ] Every new or changed behavior has a test that **fails without this change** (checked against `main`).
 - [ ] New commands/flags are run through `cli.main([...])` in a test and documented in `docs/commands.md` and `AGENTS.md`.

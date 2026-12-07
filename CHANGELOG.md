@@ -10,6 +10,10 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ## [Unreleased]
 
+### Added
+
+- Added a GitHub Actions PII check for pull requests. It scans PR text and commit history and reports masked findings with locations and suggested fixes.
+
 ### Changed
 
 - Added Python 3.14 and 3.15 support (`requires-python = ">=3.11,<3.16"`,

@@ -37,6 +37,10 @@ source of truth for the current counts; this page doesn't copy them.
 
 | Bug | Found | Fix | Class |
 |---|---|---|---|
+| `pii-audit-rejects-metadata-only-changes` | PR #2 review | Accept deleted files and verify identical blob IDs for metadata-only changes | tolerance-masks-drift |
+| `pii-audit-misses-parenthesized-phones` | PR #2 review | Recognize parenthesized area codes without a following space | silent-loss |
+| `pii-audit-misses-labelled-birth-dates` | PR #2 review | Recognize slash dates and ISO dates under standard birth date labels | silent-loss |
+| `pii-audit-misses-intermediate-commit-content` | PR #2 review | Scan the complete added-line diff of each PR commit | silent-loss |
 | `stale-run-verification-contract` | #77 review: reports from before source-date checking still authorized pruning and partition skips | this change; bind the verification contract revision into the shared proof | false-success |
 | `matching-array-nans-fail-deep-verification` | PR #80 review: identical decoded NaNs compared unequal | Compare corresponding numeric NaNs as equal; retain real differences | tolerance-masks-drift |
 | `serialized-npz-cells-import-as-nulls` | PR #80 review: array values became JSON nulls | Restore NPZ values; compare decoded cells in deep verification and the independent oracle | silent-loss |

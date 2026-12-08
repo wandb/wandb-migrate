@@ -15,6 +15,10 @@ repository. The `issue_comment` and `repository_dispatch` workflows still
 run from the default branch. Fork PRs are unsupported: the job reports
 that and does not publish `pii-audit`.
 
+The audit uses `ubuntu-26.04-2-cores`, the same GitHub-hosted runner as CI.
+Keep the runner's static egress ranges on the organization IP allowlist so
+the job token can read PR data and write commit statuses.
+
 The scanner checks both author and committer email addresses stored in Git
 commit metadata, using the same exceptions as for email in text. Changing
 `Signed-off-by` alone does not change these addresses.
@@ -56,9 +60,9 @@ bodies are not scanned.
    status creator as GitHub Actions and the PR and digest match. A pattern
    finding still fails the audit; removing it restores success if the
    Devin pass still matches. A Devin failure still requires a new verdict.
-   Clean rescans keep the failure's Details link pointed at the original
-   masked findings. A rescan that finds new PII links back to those findings
-   from its own summary.
+   When the original run wrote a summary, clean rescans keep the failure's
+   Details link pointed at the original masked findings. A rescan that finds
+   new PII links back to those findings from its own summary.
    Older statuses without the marker need a fresh Devin verdict.
 
 At the workflow level, GitHub coalesces queued comment runs per PR without

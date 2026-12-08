@@ -14,13 +14,23 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-runner-ip-denied",
+   "found": "PR #6 live probe",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_pattern_scan_uses_static_egress_runner"
+   ]
+  },
+  {
    "id": "pii-audit-rescan-hides-devin-findings",
    "found": "PR #2 review",
    "fix": "Preserve the original masked Devin failure link when rescanning comments",
    "class": "silent-loss",
    "status": "fixed",
    "guards": [
-    "tests/quality/test_pii_audit.py::test_comment_rescan_keeps_original_masked_devin_findings_visible"
+    "tests/quality/test_pii_audit.py::test_comment_rescan_keeps_original_masked_devin_findings_visible",
+    "tests/quality/test_pii_audit.py::test_devin_failure_without_a_written_summary_cannot_be_linked"
    ]
   },
   {

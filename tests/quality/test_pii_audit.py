@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 from pathlib import Path
 from unittest.mock import Mock
 from urllib.error import HTTPError
@@ -497,6 +498,12 @@ def test_workflow_uses_one_status_and_serializes_all_events():
     assert "cancel-in-progress: false" in workflow
 
 
+def test_pattern_scan_uses_static_egress_runner():
+    workflow = (ROOT / ".github" / "workflows" / "pii-audit.yml").read_text(encoding="utf-8")
+    pattern_scan = re.split(r"\n  \S", workflow.split("\n  pattern-scan:\n", 1)[1], maxsplit=1)[0]
+    assert "\n    runs-on: ubuntu-26.04-2-cores\n" in "\n" + pattern_scan
+
+
 def test_latest_audit_status_uses_creator_from_individual_statuses():
     github = audit.GitHub("fixture")
     unrelated = {"context": "other"}
@@ -582,6 +589,7 @@ def test_comment_rescan_keeps_original_masked_devin_findings_visible(tmp_path):
     ]), "123")
     assert audit.audit(github, 1, set(), run_url=runs + "100", summary_path=original, devin=verdict)
     assert "J*** D***" in original.read_text()
+    assert not github.status.call_args_list[0].args[2].endswith("/100")
     assert audit.audit(github, 1, set(), run_url=runs + "101", summary_path=latest)
     assert (status["state"], status["target_url"]) == ("failure", runs + "100")
     assert runs + "100" in latest.read_text()
@@ -597,6 +605,42 @@ def test_comment_rescan_keeps_original_masked_devin_findings_visible(tmp_path):
     assert audit.audit(github, 1, set(), run_url=runs + "103", summary_path=latest)
     assert (status["state"], status["target_url"]) == ("failure", runs + "100")
     assert runs + "100" in latest.read_text()
+
+
+@pytest.mark.parametrize("early_exit", ["scan-error", "summary-error", "no-summary"])
+def test_devin_failure_without_a_written_summary_cannot_be_linked(tmp_path, early_exit):
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}},
+          "base": {"sha": "b" * 40, "ref": "main"}, "state": "open", "draft": False,
+          "title": "Fixture PR", "body": "", "changed_files": 0, "commits": 0, "comments": 0}
+    gh = Mock()
+    gh.request.return_value = pr
+    gh.pages.return_value = []
+    status = {}
+    gh.latest_audit_status.return_value = status
+    gh.status.side_effect = lambda head, state, description, url: status.update(
+        state=state, description=description, target_url=url, creator={"id": 41898282},
+    )
+    _, verdict = audit.dispatch_verdict(dispatch(pr, [
+        {"type": "name", "location": "PR title", "masked_value": "J*** D***"},
+    ]), "123")
+    original = tmp_path / "original"
+    run_url = f"https://github.com/{audit.REPO}/actions/runs/100"
+    if early_exit == "no-summary":
+        assert audit.audit(gh, 1, set(), run_url=run_url, devin=verdict)
+    else:
+        if early_exit == "scan-error":
+            gh.pages.side_effect = OSError("Incomplete scan")
+        else:
+            original.mkdir()
+        with pytest.raises(OSError):
+            audit.audit(gh, 1, set(), run_url=run_url, summary_path=original, devin=verdict)
+    assert status["state"] == "failure"
+    assert not status["description"].endswith("/100")
+    gh.pages.side_effect = None
+    rescan = tmp_path / "rescan"
+    assert audit.audit(gh, 1, set(), run_url=run_url[:-3] + "101", summary_path=rescan)
+    assert run_url not in rescan.read_text()
+    assert status["state"] == "failure"
 
 
 @pytest.mark.parametrize("stage,expected", [

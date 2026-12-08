@@ -470,8 +470,6 @@ def audit(github, number, allowlist=None, *, expected_head=None, run_url=None, s
             marker = f"#{number}/{snapshot_digest(pr)}"
             if devin is not None:
                 verdict = "fail" if devin.findings else "pass"
-                if verdict == "fail" and (run := re.fullmatch(re.escape(RUNS_URL) + r"([1-9][0-9]{0,19})", run_url)):
-                    verdict_run_id = run[1]
             else:
                 previous = github.latest_audit_status(head)
                 verdict, verdict_run_id = stored_verdict(previous, marker)
@@ -505,6 +503,9 @@ def audit(github, number, allowlist=None, *, expected_head=None, run_url=None, s
             if original_details:
                 summary += f"\n[See the original masked Devin findings]({original_details}).\n"
             summary_path.write_text(summary, encoding="utf-8")
+            if devin is not None and verdict == "fail" and run_url:
+                if run := re.fullmatch(re.escape(RUNS_URL) + r"([1-9][0-9]{0,19})", run_url):
+                    verdict_run_id = run[1]
         if run_url:
             pending_written = False
             if retained_failure_only:

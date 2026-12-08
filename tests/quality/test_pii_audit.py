@@ -285,7 +285,7 @@ def test_snapshot_digest_is_canonical_and_distinguishes_null_body():
 
 @pytest.mark.parametrize("scenario,final", [
     ("pass", "success"), ("fail", "failure"), ("pattern-hit", "failure"), ("comment-hit", "failure"),
-    ("edited-title", "pending"), ("edited-body", "pending"), ("new-head", "pending"),
+    ("edited-title", None), ("edited-body", None), ("new-head", None),
 ])
 def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario, final):
     raw = "synthetic" + "@" + "mail.test"
@@ -307,6 +307,12 @@ def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario,
     summary = tmp_path / "summary"
     findings = audit.audit(gh, number, set(), devin=verdict,
                            run_url="https://example.org/run", summary_path=summary)
+    if final is None:
+        assert not findings
+        gh.status.assert_not_called()
+        gh.pages.assert_not_called()
+        assert not summary.exists()
+        return
     assert [call.args[1] for call in gh.status.call_args_list] == ["pending", final]
     assert gh.status.call_args.args[0] == pr["head"]["sha"]
     assert bool(findings) == (final == "failure")
@@ -316,6 +322,25 @@ def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario,
         assert "| name | \x60fixture.txt:12\x60 | \x60J*** D***\x60 | Replace it with synthetic data" in rendered
     if scenario == "comment-hit":
         assert "| email | `PR comment 42` | `s***@mail.test` | Edit or delete the comment." in rendered
+
+
+@pytest.mark.parametrize("change", [
+    {"head": {"sha": "c" * 40}}, {"title": "Older title"}, {"body": "Older body"},
+])
+def test_late_devin_verdict_preserves_current_pass(change):
+    current = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+               "draft": False, "state": "open", "title": "Fixture PR", "body": "",
+               "changed_files": 0, "commits": 0, "comments": 0}
+    stale = dict(current, **change)
+    gh = Mock()
+    gh.request.return_value = current
+    gh.pages.return_value = []
+    for pr in (current, stale):
+        number, verdict = audit.dispatch_verdict(dispatch(pr), "123")
+        audit.audit(gh, number, set(), devin=verdict, run_url="https://example.org/run")
+    assert [(call.args[0], call.args[1]) for call in gh.status.call_args_list] == [
+        (HEAD, "pending"), (HEAD, "success"),
+    ]
 
 
 def test_audit_reads_all_conversation_comment_pages():

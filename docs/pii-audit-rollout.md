@@ -5,6 +5,8 @@ head. The Actions job is named `pattern-scan`; do not make that job or a
 separate Devin check required. A pattern match fails the gate. Otherwise, a
 clean scan stays pending until a Devin review for the same snapshot passes.
 Only masked findings appear in Actions Details.
+The Action ignores a Devin verdict if its head SHA or snapshot digest no
+longer matches the PR. An outdated verdict leaves the existing status alone.
 
 The scanner checks both author and committer email addresses stored in Git
 commit metadata, using the same exceptions as for email in text. Changing

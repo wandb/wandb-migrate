@@ -387,6 +387,8 @@ def audit(github, number, allowlist, *, expected_head=None, run_url=None, summar
             return []
         raise ValueError("PR is no longer eligible")
     head = sha(pr["head"]["sha"])
+    if devin is not None and (devin.head != head or devin.digest != snapshot_digest(pr)):
+        return []
     if run_url:
         if expected_head is not None and head != expected_head:
             raise ValueError("Stale head")
@@ -399,20 +401,19 @@ def audit(github, number, allowlist, *, expected_head=None, run_url=None, summar
     findings = list(scan_pr(pr, files, commits, allowlist))
     findings.extend(scan_history(github, commits, allowlist))
     findings.extend(scan_conversation(github, number, pr["comments"], allowlist))
-    matching_verdict = devin is not None and devin.head == head and devin.digest == snapshot_digest(pr)
-    if matching_verdict:
+    if devin is not None:
         findings.extend(devin.findings)
     if snapshot(github.request(endpoint)) != snapshot(pr):
         raise ValueError("PR changed during the audit")
     if summary_path:
         summary = render_summary(findings)
-        if not findings and not matching_verdict:
+        if not findings and devin is None:
             summary = f"## PII audit\n\n{WAITING}.\n"
         summary_path.write_text(summary, encoding="utf-8")
     if run_url:
         if findings:
             github.status(head, "failure", f"PII findings: {len(findings)}; see Details", run_url)
-        elif matching_verdict:
+        elif devin is not None:
             github.status(head, "success", "PII audit passed", run_url)
         else:
             github.status(head, "pending", WAITING, run_url)

@@ -14,6 +14,16 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-stale-verdict-resets-status",
+   "found": "PR #2 review",
+   "fix": "Ignore verdicts for an outdated head or snapshot before writing any status",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_late_devin_verdict_preserves_current_pass"
+   ]
+  },
+  {
    "id": "pii-audit-misses-commit-metadata-email",
    "found": "PR #2 review",
    "fix": "Scan Git author and committer emails with existing exceptions and masked field locations",

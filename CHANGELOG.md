@@ -40,6 +40,7 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 - The PII audit also checks Git commit author and committer emails, even
   when neither address appears in the commit message.
+- Outdated Devin verdicts no longer reset the current PII audit status.
 
 - The PII audit treats exact `noreply` and `no-reply` email local parts as
   placeholders on any domain, regardless of case. It also accepts documented

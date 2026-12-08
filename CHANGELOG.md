@@ -18,6 +18,8 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Changed
 
+- The PII audit uses `pull_request` for branches in this repository. It does
+  not publish a status for fork PRs.
 - The `pii-audit` merge status stays pending after a clean pattern scan until
   a matching Devin review arrives. New approvals trigger a review, as do
   pushes when a current approval still exists. GitHub Actions alone publishes

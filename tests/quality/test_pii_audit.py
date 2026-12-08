@@ -53,7 +53,7 @@ def test_placeholders_and_reviewed_hash(tmp_path):
 def test_commit_metadata_email_fails_the_audit_with_masked_field_locations(tmp_path):
     author = "synthetic" + "@" + "mail.test"
     committer = "different" + "@" + "mail.test"
-    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}}, "base": {"sha": "b" * 40, "ref": "main"},
           "draft": False, "state": "open", "title": "Fixture PR", "body": "",
           "changed_files": 0, "commits": 1, "comments": 0}
     commit = {"sha": HEAD, "commit": {"message": "Update fixture", "author": {"email": author},
@@ -196,7 +196,7 @@ def test_patchless_files_require_proof_of_unchanged_content(status, unchanged):
 def test_audit_fails_for_sensitive_line_removed_before_the_pr_head():
     raw = "synthetic" + "@" + "mail.test"
     first = "b" * 40
-    pr = {"head": {"sha": HEAD}, "base": {"sha": "c" * 40, "ref": "main"},
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}}, "base": {"sha": "c" * 40, "ref": "main"},
           "draft": False, "state": "open", "title": "Fixture PR", "body": "",
           "changed_files": 0, "commits": 2, "comments": 0}
     rows = [{"sha": commit, "commit": {"message": "Update fixture"}} for commit in (first, HEAD)]
@@ -230,7 +230,7 @@ def test_commit_diff_paginates_and_rejects_incomplete_totals():
                                            ("stale", None), ("truncated", None), ("binary", None)])
 def test_audit_posts_status_on_head_and_fails_closed(tmp_path, scenario, final):
     email = "synthetic" + "@" + "mail.test"
-    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}}, "base": {"sha": "b" * 40, "ref": "main"},
           "draft": False, "state": "open", "title": "Fixture PR",
           "body": email if scenario == "finding" else "", "changed_files": 1, "commits": 0,
           "comments": 0}
@@ -289,7 +289,7 @@ def test_snapshot_digest_is_canonical_and_distinguishes_null_body():
 ])
 def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario, final):
     raw = "synthetic" + "@" + "mail.test"
-    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}}, "base": {"sha": "b" * 40, "ref": "main"},
           "draft": False, "state": "open", "title": "Fixture PR", "body": "",
           "changed_files": 0, "commits": 0, "comments": int(scenario == "comment-hit")}
     if scenario == "pattern-hit":
@@ -299,7 +299,7 @@ def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario,
     if scenario in {"edited-title", "edited-body"}:
         pr[scenario.removeprefix("edited-")] = "Edited after review"
     if scenario == "new-head":
-        pr["head"] = {"sha": "c" * 40}
+        pr["head"]["sha"] = "c" * 40
     number, verdict = audit.dispatch_verdict(event, "123")
     gh = Mock()
     gh.request.return_value = pr
@@ -328,7 +328,7 @@ def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario,
     {"head": {"sha": "c" * 40}}, {"title": "Older title"}, {"body": "Older body"},
 ])
 def test_late_devin_verdict_preserves_current_pass(change):
-    current = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+    current = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}}, "base": {"sha": "b" * 40, "ref": "main"},
                "draft": False, "state": "open", "title": "Fixture PR", "body": "",
                "changed_files": 0, "commits": 0, "comments": 0}
     stale = dict(current, **change)
@@ -360,7 +360,7 @@ def test_audit_reads_all_conversation_comment_pages():
 def test_audit_fails_closed_on_incomplete_conversation_comments(scenario):
     github = audit.GitHub("fixture")
     row = {"id": 1, "body": "Clean comment"}
-    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}}, "base": {"sha": "b" * 40, "ref": "main"},
           "draft": False, "state": "open", "title": "Fixture PR", "body": "",
           "changed_files": 0, "commits": 0, "comments": 2}
     rows = [row] if scenario == "missing-row" else [row, dict(row, id=1 if scenario == "duplicate-row" else 2)]
@@ -382,7 +382,8 @@ def test_issue_comment_event_only_audits_eligible_prs(tmp_path, monkeypatch, sce
         monkeypatch.setenv(key, value)
     monkeypatch.setattr("sys.argv", ["pii_audit.py"])
     github = Mock()
-    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "dev" if scenario == "other-base" else "main"},
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}},
+          "base": {"sha": "b" * 40, "ref": "dev" if scenario == "other-base" else "main"},
           "draft": scenario == "draft", "state": "closed" if scenario == "closed" else "open",
           "title": "Fixture PR", "body": "", "changed_files": 0, "commits": 0, "comments": 0}
     github.request.return_value = pr
@@ -445,6 +446,10 @@ def test_rejects_untrusted_or_unsafe_dispatch(scenario):
 
 def test_workflow_uses_one_status_and_serializes_all_events():
     workflow = (ROOT / ".github" / "workflows" / "pii-audit.yml").read_text(encoding="utf-8")
+    assert "\n  pull_request:\n    branches: [main]\n    types: [opened, reopened, synchronize, edited, ready_for_review]\n" in workflow
+    assert "pull_request_target" not in workflow
+    assert "github.event.pull_request.head.repo.full_name != github.repository" in workflow
+    assert workflow.index("Reject fork pull requests") < workflow.index("actions/checkout@")
     assert "\n  pattern-scan:\n    name: pattern-scan\n" in workflow
     assert "\n  pii-audit:\n" not in workflow
     assert "\n  repository_dispatch:\n    types: [pii-devin-verdict]\n" in workflow
@@ -452,3 +457,34 @@ def test_workflow_uses_one_status_and_serializes_all_events():
     assert "github.event_name == 'issue_comment' && github.event.issue.pull_request" in workflow
     assert "github.event.pull_request.number || github.event.issue.number || github.event.client_payload.pr_number" in workflow
     assert "cancel-in-progress: false" in workflow
+
+
+@pytest.mark.parametrize("event_name", ["pull_request", "issue_comment", "repository_dispatch"])
+@pytest.mark.parametrize("head_repo", [audit.REPO, "fixture/fork"])
+def test_actions_events_only_write_statuses_for_same_repository_prs(tmp_path, monkeypatch, capsys, event_name, head_repo):
+    pr = {"number": 1, "head": {"sha": HEAD, "repo": {"full_name": head_repo}},
+          "base": {"sha": "b" * 40, "ref": "main"}, "state": "open", "draft": False,
+          "title": "Fixture PR", "body": "", "changed_files": 0, "commits": 0, "comments": 0}
+    event = dispatch(pr)
+    event.update(repository={"full_name": audit.REPO}, pull_request=pr,
+                 issue={"number": 1, "pull_request": {}})
+    event_path = tmp_path / "event"
+    event_path.write_text(json.dumps(event), encoding="utf-8")
+    for key, value in {"GITHUB_TOKEN": "fixture", "GITHUB_EVENT_NAME": event_name, "GITHUB_RUN_ID": "1",
+                       "GITHUB_EVENT_PATH": str(event_path), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+                       "PII_DEVIN_SENDER_ID": "123"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr("sys.argv", ["pii_audit.py"])
+    github = Mock()
+    github.request.return_value = pr
+    github.pages.return_value = []
+    monkeypatch.setattr(audit, "GitHub", lambda token: github)
+    if head_repo == audit.REPO:
+        assert audit.main() == 0
+        final_state = "success" if event_name == "repository_dispatch" else "pending"
+        assert [call.args[1] for call in github.status.call_args_list] == ["pending", final_state]
+    else:
+        assert audit.main() == 1
+        assert "Fork pull requests are not supported" in capsys.readouterr().out
+        github.status.assert_not_called()
+        github.pages.assert_not_called()

@@ -8,6 +8,13 @@ Only masked findings appear in Actions Details.
 The Action ignores a Devin verdict if its head SHA or snapshot digest no
 longer matches the PR. An outdated verdict leaves the existing status alone.
 
+Open PRs from branches in `wandb-migrate`, not from forks. The
+`pull_request` workflow and scanner run from the PR merge ref, so only
+trusted internal engineers should have permission to push branches in this
+repository. The `issue_comment` and `repository_dispatch` workflows still
+run from the default branch. Fork PRs are unsupported: the job reports
+that and does not publish `pii-audit`.
+
 The scanner checks both author and committer email addresses stored in Git
 commit metadata, using the same exceptions as for email in text. Changing
 `Signed-off-by` alone does not change these addresses.
@@ -25,7 +32,7 @@ scanned yet.
    (the event's `sender.id`, not the app or installation ID). Do not set this
    to a shared user identity. Without it, dispatch events are not accepted.
 2. Configure Devin for `wandb/wandb-migrate` only, on open, non-draft PRs
-   targeting `main`, for these events:
+   from branches in that repository targeting `main`, for these events:
    - `pull_request_review`: action `submitted`, review state `approved`.
    - `pull_request`: action `synchronize`. Dispatch only if the latest
      submitted review from at least one reviewer is still approved and

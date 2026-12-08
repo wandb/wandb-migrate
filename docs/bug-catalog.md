@@ -37,6 +37,7 @@ source of truth for the current counts; this page doesn't copy them.
 
 | Bug | Found | Fix | Class |
 |---|---|---|---|
+| `pii-audit-public-repo-trigger` | PR #2 AppSec review | Use the supported PR trigger and reject fork status writes across all audit events | server-semantics |
 | `pii-audit-stale-verdict-resets-status` | PR #2 review | Ignore verdicts for an outdated head or snapshot before writing any status | server-semantics |
 | `pii-audit-misses-commit-metadata-email` | PR #2 review | Scan Git author and committer emails with existing exceptions and masked field locations | silent-loss |
 | `pii-audit-misses-conversation-comments` | PR #2 review | Scan all PR conversation comments and withhold success when pagination is incomplete | silent-loss |

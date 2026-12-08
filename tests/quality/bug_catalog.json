@@ -14,6 +14,17 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-public-repo-trigger",
+   "found": "PR #2 AppSec review",
+   "fix": "Use the supported PR trigger and reject fork status writes across all audit events",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_workflow_uses_one_status_and_serializes_all_events",
+    "tests/quality/test_pii_audit.py::test_actions_events_only_write_statuses_for_same_repository_prs"
+   ]
+  },
+  {
    "id": "pii-audit-stale-verdict-resets-status",
    "found": "PR #2 review",
    "fix": "Ignore verdicts for an outdated head or snapshot before writing any status",

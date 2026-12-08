@@ -1,4 +1,4 @@
-"""Scan PR data without running candidate code or publishing raw findings."""
+"""Scan PR data and publish only masked findings."""
 
 import argparse
 import hashlib
@@ -77,6 +77,10 @@ class DevinVerdict:
     head: str
     digest: str
     findings: tuple[Finding, ...]
+
+
+class UnsupportedForkPR(ValueError):
+    pass
 
 
 def digits(value):
@@ -386,6 +390,8 @@ def audit(github, number, allowlist, *, expected_head=None, run_url=None, summar
         if ignore_ineligible:
             return []
         raise ValueError("PR is no longer eligible")
+    if run_url and (pr["head"]["repo"] or {}).get("full_name") != REPO:
+        raise UnsupportedForkPR
     head = sha(pr["head"]["sha"])
     if devin is not None and (devin.head != head or devin.digest != snapshot_digest(pr)):
         return []
@@ -447,7 +453,7 @@ def main():
             if event["repository"]["full_name"] != REPO or not re.fullmatch(r"[0-9]+", run):
                 raise ValueError("Invalid audit target")
             event_name = os.environ["GITHUB_EVENT_NAME"]
-            if event_name == "pull_request_target":
+            if event_name == "pull_request":
                 pr = event["pull_request"]
                 number, expected_head, devin = int(pr["number"]), sha(pr["head"]["sha"]), None
             elif event_name == "issue_comment":
@@ -467,6 +473,9 @@ def main():
                              run_url=f"https://github.com/{REPO}/actions/runs/{run}",
                              summary_path=Path(os.environ["GITHUB_STEP_SUMMARY"]))
         return int(bool(findings))
+    except UnsupportedForkPR:
+        print("Fork pull requests are not supported by the PII audit. Use a branch in this repository.")
+        return 1
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         print("PII audit did not complete. No passing result was published.")
         return 1

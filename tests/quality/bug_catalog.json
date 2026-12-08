@@ -14,6 +14,16 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-flags-historical-template",
+   "found": "PR #6 live probe",
+   "fix": "Reword the active fixture and allowlist only the exact historical template fingerprint",
+   "class": "tolerance-masks-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_historical_customer_email_template_does_not_fail_audit"
+   ]
+  },
+  {
    "id": "pii-audit-incomplete-rescan-preserves-success",
    "found": "PR #2 review",
    "fix": "Attempt a non-passing status on incomplete rescans and keep findings detected before the error",

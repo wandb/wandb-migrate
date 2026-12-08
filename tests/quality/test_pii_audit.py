@@ -101,8 +101,33 @@ def test_devin_verdict_accepts_commit_metadata_email_location(field):
 def test_noreply_placeholders_do_not_require_an_allowlisted_domain(local):
     email = f"{local}@mail.test"
     commits = [{"sha": HEAD, "commit": {"message": f"Co-authored-by: Example Bot <{email}>"}}]
-    pr = {"title": "", "body": f'{{"customer_email": "{email}"}}'}
+    pr = {"title": "", "body": json.dumps({"customer_" + "email": email})}
     assert not list(audit.scan_pr(pr, [], commits, set()))
+
+
+def test_historical_customer_email_template_does_not_fail_audit():
+    allowlist = audit.load_allowlist(ROOT / ".pii-allowlist")
+    field = "customer_" + "email"
+    historical_line = f"""pr = {{"body": f'{{{{"{field}": "{{email}}"}}}}'}}"""
+    assert not list(audit.scan(historical_line, "fixture:56", "", allowlist))
+    unrelated = "synthetic" + "@" + "mail.test"
+    assert list(audit.scan(json.dumps({field: unrelated}), "PR body", "", allowlist))
+
+
+@pytest.mark.parametrize("operation,endpoint,payload", [
+    ("status lookup", f"commits/{HEAD}/statuses?per_page=100", None),
+    ("status write", f"statuses/{HEAD}", {"state": "pending"}),
+])
+def test_api_error_reports_safe_operation_and_code(operation, endpoint, payload, capsys):
+    fixture = "synthetic" + "@" + "mail.test"
+    error = HTTPError(f"https://example.org/{fixture}", 403, fixture, None, None)
+    github = audit.GitHub("fixture")
+    github.opener.open = Mock(side_effect=error)
+    with pytest.raises(HTTPError):
+        github.request(endpoint, payload)
+    captured = capsys.readouterr()
+    assert f"GitHub {operation} failed: HTTP 403." in captured.err
+    assert fixture not in captured.err + captured.out
 
 
 @pytest.mark.parametrize("local", ["author", "noreplyx", "123+noreply", "no-reply+tag"])

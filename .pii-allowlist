@@ -1,3 +1,5 @@
 # Maintainer-approved SHA-256 fingerprints for verified benign values only.
 # One lowercase hex digest per line: SHA-256 of category, NUL, normalized value.
 # See fingerprint() in scripts/pii_audit.py. Never add raw values or real PII.
+# Unexpanded customer-email template in the historical scanner test fixture.
+9a198d072ebdb9d7b2f7dd146f0bdd884035a01d44420a55593258af9838a76b

@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -299,8 +301,16 @@ class GitHub:
         if data is not None:
             request.add_header("Content-Type", "application/json")
             request.data = json.dumps(data).encode()
-        with self.opener.open(request, timeout=15) as response:
-            return json.load(response)
+        try:
+            with self.opener.open(request, timeout=15) as response:
+                return json.load(response)
+        except (OSError, ValueError) as error:
+            operation = ("status write" if data is not None
+                         else "status lookup" if "/statuses?" in endpoint
+                         else "API read")
+            detail = f"HTTP {error.code}" if isinstance(error, HTTPError) else type(error).__name__
+            print(f"GitHub {operation} failed: {detail}.", file=sys.stderr)
+            raise
 
     def pages(self, endpoint, expected):
         rows = []
@@ -554,8 +564,8 @@ def main():
     except UnsupportedForkPR:
         print("Fork pull requests are not supported by the PII audit. Use a branch in this repository.")
         return 1
-    except Exception:
-        print("PII audit did not complete.")
+    except Exception as error:
+        print(f"PII audit did not complete. Error type: {type(error).__name__}.")
         return 1
 
 

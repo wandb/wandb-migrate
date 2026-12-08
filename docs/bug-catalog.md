@@ -37,6 +37,7 @@ source of truth for the current counts; this page doesn't copy them.
 
 | Bug | Found | Fix | Class |
 |---|---|---|---|
+| `pii-audit-flags-historical-template` | PR #6 live probe | Reword the live fixture and allowlist the exact benign pattern match in commit history | tolerance-masks-drift |
 | `pii-audit-incomplete-rescan-preserves-success` | PR #2 review | Clear success on incomplete scans, preferring failure when findings are known | false-success |
 | `pii-audit-comment-status-and-queue` | PR #2 AppSec review | Reuse only a matching Actions-recorded verdict, coalesce comments separately, and serialize status writers in a non-replacing job queue | server-semantics |
 | `pii-audit-public-repo-trigger` | PR #2 AppSec review | Use the supported PR trigger and reject fork status writes across all audit events | server-semantics |

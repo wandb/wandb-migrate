@@ -15,6 +15,10 @@ repository. The `issue_comment` and `repository_dispatch` workflows still
 run from the default branch. Fork PRs are unsupported: the job reports
 that and does not publish `pii-audit`.
 
+The audit uses `ubuntu-26.04-2-cores`, the same GitHub-hosted runner as CI.
+Keep the runner's static egress ranges on the organization IP allowlist so
+the job token can read PR data and write commit statuses.
+
 The scanner checks both author and committer email addresses stored in Git
 commit metadata, using the same exceptions as for email in text. Changing
 `Signed-off-by` alone does not change these addresses.

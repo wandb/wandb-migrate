@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 from pathlib import Path
 from unittest.mock import Mock
 from urllib.error import HTTPError
@@ -495,6 +496,12 @@ def test_workflow_uses_one_status_and_serializes_all_events():
     assert "github.event_name == 'issue_comment' && github.event.issue.pull_request" in workflow
     assert "github.event.pull_request.number || github.event.issue.number || github.event.client_payload.pr_number" in workflow
     assert "cancel-in-progress: false" in workflow
+
+
+def test_pattern_scan_uses_static_egress_runner():
+    workflow = (ROOT / ".github" / "workflows" / "pii-audit.yml").read_text(encoding="utf-8")
+    pattern_scan = re.split(r"\n  \S", workflow.split("\n  pattern-scan:\n", 1)[1], maxsplit=1)[0]
+    assert "\n    runs-on: ubuntu-26.04-2-cores\n" in "\n" + pattern_scan
 
 
 def test_latest_audit_status_uses_creator_from_individual_statuses():

@@ -26,6 +26,7 @@ import wandb
 
 from wandb_migrate.models import ProjectRef
 from wandb_migrate.paths import safe_join
+from wandb_migrate.sdk_settings import sdk_settings
 from wandb_migrate.system_events import (
     RunRef,
     close_after_failed_replay,
@@ -333,8 +334,8 @@ class ConsoleLogsReplayer:
                 # console="off" keeps this process's own output from being
                 # captured into the destination run's console logs, which
                 # would collide with the replayed line numbers.
-                "settings": wandb.Settings(
-                    x_disable_stats=True, silent=True, console="off"
+                "settings": sdk_settings(
+                    wandb, silent=True, console="off"
                 ),
             }
             if resolved_run_id:

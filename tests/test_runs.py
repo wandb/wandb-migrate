@@ -622,6 +622,35 @@ def test_import_run_streams_filestream_on_a_short_interval(monkeypatch, tmp_path
         captured["x_file_stream_transmit_interval"]
         == FILE_STREAM_TRANSMIT_INTERVAL_SECONDS
     )
+    assert captured["x_disable_stats"] is True
+    assert captured["x_application"] == "wandb-migrate"
+
+
+def test_repair_run_terminal_state_sets_application_and_disables_stats(monkeypatch) -> None:
+    from wandb_migrate.runs import _repair_run_terminal_state
+
+    captured: dict[str, Any] = {}
+    finished: list[int | None] = []
+
+    class FakeSettings:
+        def __init__(self, **kwargs) -> None:
+            captured.update(kwargs)
+
+    class FakeRun:
+        def finish(self, exit_code=None) -> None:
+            finished.append(exit_code)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "wandb",
+        SimpleNamespace(init=lambda **kwargs: FakeRun(), Settings=FakeSettings),
+    )
+
+    _repair_run_terminal_state(ProjectRef.parse("target/project"), "r1", 1)
+
+    assert captured["x_disable_stats"] is True
+    assert captured["x_application"] == "wandb-migrate"
+    assert finished == [1]
 
 
 def test_run_parity_verifier_detects_step_axis_mismatch(tmp_path) -> None:

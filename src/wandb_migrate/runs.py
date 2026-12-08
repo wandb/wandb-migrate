@@ -39,6 +39,7 @@ from wandb_migrate.progress import (
 )
 from wandb_migrate.timing import phase, profile_run, timed_call, timed_iter
 from wandb_migrate.sdk_logs import failed_file_uploads
+from wandb_migrate.sdk_settings import sdk_settings
 from wandb_migrate.run_provenance import (
     SOURCE_CREATED_AT,
     SOURCE_CREATED_AT_MISSING,
@@ -2552,7 +2553,6 @@ def _import_run(
     settings_kwargs: dict[str, Any] = {
         "silent": True,
         "init_timeout": 300,
-        "x_disable_stats": True,
         # Don't capture this process's own console output into the target
         # run; its output.log must contain only the replayed source lines.
         "console": "off",
@@ -2592,7 +2592,7 @@ def _import_run(
             job_type=metadata.get("job_type"),
             resume="allow",
             reinit="create_new",
-            settings=wandb.Settings(**settings_kwargs),
+            settings=sdk_settings(wandb, **settings_kwargs),
         )
     except Exception as exc:
         _mark_destructive_repair(exc)
@@ -3798,7 +3798,8 @@ def _repair_run_terminal_state(target: ProjectRef, run_id: str, exit_code: int) 
             id=run_id,
             resume="allow",
             reinit="create_new",
-            settings=wandb.Settings(
+            settings=sdk_settings(
+                wandb,
                 # Stats and console capture off: this process resumes an
                 # already-imported run only to write artifacts or a terminal
                 # state, and a multi-minute upload would otherwise record
@@ -3806,7 +3807,6 @@ def _repair_run_terminal_state(target: ProjectRef, run_id: str, exit_code: int) 
                 # metrics and fail verify on system events.
                 silent=True,
                 init_timeout=300,
-                x_disable_stats=True,
                 console="off",
             ),
         )

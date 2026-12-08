@@ -309,6 +309,15 @@ def test_snapshot_digest_is_canonical_and_distinguishes_null_body():
     assert audit.snapshot_digest(pr) == audit.snapshot_digest(dict(pr, comments=1))
 
 
+def test_devin_skill_waits_for_the_trigger_heads_first_audit_status():
+    skill = (ROOT / ".claude/skills/pii-audit-review/SKILL.md").read_text(encoding="utf-8")
+    preflight = skill.split("2. Only use", 1)[0]
+    assert "If the status is missing, poll the same head" in preflight
+    assert "at most 5 minutes" in preflight
+    assert "Stop immediately on failure" in preflight
+    assert "If it is missing or is a\n   failure, stop" not in preflight
+
+
 @pytest.mark.parametrize("scenario,final", [
     ("pass", "success"), ("fail", "failure"), ("pattern-hit", "failure"), ("comment-hit", "failure"),
     ("edited-title", None), ("edited-body", None), ("new-head", None),

@@ -6,6 +6,10 @@ separate Devin check required. A pattern match fails the gate. Otherwise, a
 clean scan stays pending until a Devin review for the same snapshot passes.
 Only masked findings appear in Actions Details.
 
+The scanner checks both author and committer email addresses stored in Git
+commit metadata, using the same exceptions as for email in text. Changing
+`Signed-off-by` alone does not change these addresses.
+
 Actions scans PR conversation comments on every audit and reruns the scan
 when a comment is created, edited, or deleted. Conversation comments are not
 part of Devin's snapshot. Inline review comments and review bodies are not

@@ -50,6 +50,52 @@ def test_placeholders_and_reviewed_hash(tmp_path):
         audit.load_allowlist(path)
 
 
+def test_commit_metadata_email_fails_the_audit_with_masked_field_locations(tmp_path):
+    author = "synthetic" + "@" + "mail.test"
+    committer = "different" + "@" + "mail.test"
+    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+          "draft": False, "state": "open", "title": "Fixture PR", "body": "",
+          "changed_files": 0, "commits": 1, "comments": 0}
+    commit = {"sha": HEAD, "commit": {"message": "Update fixture", "author": {"email": author},
+                                    "committer": {"email": committer}}}
+    gh = Mock()
+    gh.request.return_value = pr
+    gh.pages.side_effect = [[], [commit], []]
+    gh.commit_files.return_value = ([], "b" * 40)
+    summary = tmp_path / "summary"
+    _, verdict = audit.dispatch_verdict(dispatch(pr), "123")
+    findings = audit.audit(gh, 1, set(), devin=verdict, summary_path=summary, run_url="https://example.org/run")
+    assert [call.args[1] for call in gh.status.call_args_list] == ["pending", "failure"]
+    assert [(f.kind, f.location, f.mask) for f in findings] == [
+        ("email", f"Commit {HEAD} author.email", "s***@mail.test"),
+        ("email", f"Commit {HEAD} committer.email", "d***@mail.test"),
+    ]
+    rendered = summary.read_text(encoding="utf-8")
+    assert author not in rendered and committer not in rendered
+    assert "Changing Signed-off-by alone does not change commit metadata." in rendered
+
+
+def test_commit_metadata_email_uses_existing_exceptions():
+    accepted = "reviewed" + "@" + "mail.test"
+    for email in ("NO-REPLY@mail.test", "noreply@mail.test", "CURSORAGENT@CURSOR.COM",
+                  "sample@wandb.com", "sample@coreweave.com", "sample@example.org",
+                  "123+sample@users.noreply.github.com", accepted):
+        commit = {"sha": HEAD, "commit": {"message": "Update fixture", "author": {"email": email},
+                                        "committer": {"email": email}}}
+        assert not list(audit.scan_pr({"title": "", "body": ""}, [], [commit],
+                                     {audit.fingerprint("email", accepted)}))
+
+
+@pytest.mark.parametrize("field", ["author.email", "committer.email"])
+def test_devin_verdict_accepts_commit_metadata_email_location(field):
+    location = f"Commit {HEAD} {field}"
+    event = dispatch({"head": {"sha": HEAD}, "title": "", "body": ""},
+                     [{"type": "email", "location": location, "masked_value": "s***@mail.test"}])
+    _, verdict = audit.dispatch_verdict(event, "123")
+    assert verdict.findings[0].location == location
+    assert "Changing Signed-off-by alone does not change commit metadata." in verdict.findings[0].fix
+
+
 @pytest.mark.parametrize("local", ["noreply", "No-Reply"])
 def test_noreply_placeholders_do_not_require_an_allowlisted_domain(local):
     email = f"{local}@mail.test"

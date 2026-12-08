@@ -38,6 +38,9 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Fixed
 
+- The PII audit also checks Git commit author and committer emails, even
+  when neither address appears in the commit message.
+
 - The PII audit treats exact `noreply` and `no-reply` email local parts as
   placeholders on any domain, regardless of case. It also accepts documented
   coding-agent commit addresses by exact address, without exempting their domains.

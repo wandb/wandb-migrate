@@ -45,7 +45,10 @@ PATTERNS = {
 }
 PATTERNS = {name: re.compile(pattern) for name, pattern in PATTERNS.items()}
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-COMMIT_LOCATION = re.compile(r"Commit [0-9a-f]{40} message")
+COMMIT_LOCATION = re.compile(r"Commit [0-9a-f]{40} (?P<field>message|(?:author|committer)\.email)")
+COMMIT_EMAIL_FIX = ("Set git user.email to your GitHub noreply address, rewrite the affected commits with that "
+                    "address in the flagged metadata fields, and push the rewritten branch with force-with-lease. "
+                    "Changing Signed-off-by alone does not change commit metadata.")
 FILE_LOCATION = re.compile(
     r"(?:File (?P<file>[A-Za-z0-9_./ -]+)|"
     r"(?P<path>[A-Za-z0-9_./ -]+|Changed file #[1-9][0-9]* \(path withheld\)):[1-9][0-9]{0,8})"
@@ -236,11 +239,17 @@ def scan_pr(pr, files, commits, allowlist):
         yield from scan_patch(file, i, allowlist)
     for row in commits:
         commit = sha(row["sha"])
+        metadata = row["commit"]
         fix = "Amend the commit message and push the rewritten branch with force-with-lease."
-        for finding in scan(row["commit"]["message"], f"Commit {commit} message", fix, allowlist):
+        for finding in scan(metadata["message"], f"Commit {commit} message", fix, allowlist):
             if finding.kind == "email":
                 finding = replace(finding, fix=f"{fix} Use your GitHub noreply address in Signed-off-by.")
             yield finding
+        for field in ("author", "committer"):
+            email = (metadata.get(field) or {}).get("email") or ""
+            for finding in scan(email, f"Commit {commit} {field}.email", COMMIT_EMAIL_FIX, allowlist):
+                if finding.kind == "email":
+                    yield finding
 
 
 def scan_history(github, commits, allowlist):
@@ -327,8 +336,10 @@ def snapshot_digest(pr):
 def devin_location_fix(location):
     if location in {"PR title", "PR body"}:
         return f"Remove or replace the value in the {location}."
-    if COMMIT_LOCATION.fullmatch(location):
-        return "Amend the commit message and push the rewritten branch with force-with-lease."
+    if match := COMMIT_LOCATION.fullmatch(location):
+        if match["field"] == "message":
+            return "Amend the commit message and push the rewritten branch with force-with-lease."
+        return COMMIT_EMAIL_FIX
     match = FILE_LOCATION.fullmatch(location)
     if match:
         path = match["file"] or match["path"]

@@ -14,6 +14,18 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-comment-status-and-queue",
+   "found": "PR #2 AppSec review",
+   "fix": "Reuse a matching Actions-recorded verdict and coalesce comments separately from the serialized writer queue",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_comment_scan_only_reuses_a_current_trusted_devin_pass",
+    "tests/quality/test_pii_audit.py::test_latest_audit_status_uses_creator_from_individual_statuses",
+    "tests/quality/test_pii_audit.py::test_workflow_uses_one_status_and_serializes_all_events"
+   ]
+  },
+  {
    "id": "pii-audit-public-repo-trigger",
    "found": "PR #2 AppSec review",
    "fix": "Use the supported PR trigger and reject fork status writes across all audit events",

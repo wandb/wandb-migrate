@@ -13,6 +13,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 REPO = "wandb/wandb-migrate"
 API = f"https://api.github.com/repos/{REPO}"
 CONTEXT = "pii-audit"
+GITHUB_ACTIONS_BOT_ID = 41898282
 DEVIN_EVENT = "pii-devin-verdict"
 WAITING = "Pattern scan clean; waiting for Devin review on approval"
 SAFE_DOMAINS = {
@@ -322,6 +323,16 @@ class GitHub:
             raise ValueError("Incomplete commit diff")
         return files, parents[0]["sha"] if parents else None
 
+    def latest_audit_status(self, head):
+        for page in range(1, 12):
+            rows = self.request(f"commits/{sha(head)}/statuses?per_page=100&page={page}")
+            for row in rows:
+                if row["context"] == CONTEXT:
+                    return row
+            if len(rows) < 100:
+                return {}
+        return {}
+
     def status(self, head, state, description, run_url):
         self.request(f"statuses/{sha(head)}", {"context": CONTEXT, "state": state,
                                               "description": description, "target_url": run_url})
@@ -335,6 +346,17 @@ def snapshot(pr):
 def snapshot_digest(pr):
     fields = [pr["head"]["sha"], pr["title"], pr["body"]]
     return hashlib.sha256(json.dumps(fields, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def stored_verdict(status, marker):
+    if not status or (status.get("creator") or {}).get("id") != GITHUB_ACTIONS_BOT_ID:
+        return None
+    description = status["description"]
+    if isinstance(description, str):
+        for verdict in ("pass", "fail"):
+            if description.endswith(f"; Devin {verdict} {marker}"):
+                return verdict
+    return None
 
 
 def devin_location_fix(location):
@@ -395,34 +417,57 @@ def audit(github, number, allowlist, *, expected_head=None, run_url=None, summar
     head = sha(pr["head"]["sha"])
     if devin is not None and (devin.head != head or devin.digest != snapshot_digest(pr)):
         return []
+    previous, verdict, marker = {}, None, None
     if run_url:
         if expected_head is not None and head != expected_head:
             raise ValueError("Stale head")
-        github.status(head, "pending", "PII audit in progress", run_url)
-    files = github.pages(f"{endpoint}/files", pr["changed_files"])
-    if any(needs_blob_check(file) for file in files):
-        comparison = github.request(f"compare/{sha(pr['base']['sha'])}...{head}?per_page=1")
-        files = list(verify_patchless_files(github, files, comparison["merge_base_commit"]["sha"]))
-    commits = github.pages(f"{endpoint}/commits", pr["commits"])
-    findings = list(scan_pr(pr, files, commits, allowlist))
-    findings.extend(scan_history(github, commits, allowlist))
-    findings.extend(scan_conversation(github, number, pr["comments"], allowlist))
-    if devin is not None:
-        findings.extend(devin.findings)
-    if snapshot(github.request(endpoint)) != snapshot(pr):
-        raise ValueError("PR changed during the audit")
+        marker = f"#{number}/{snapshot_digest(pr)}"
+        if devin is not None:
+            verdict = "fail" if devin.findings else "pass"
+        else:
+            previous = github.latest_audit_status(head)
+            verdict = stored_verdict(previous, marker)
+
+    def publish(state, description):
+        if verdict:
+            description += f"; Devin {verdict} {marker}"
+        github.status(head, state, description, run_url)
+
+    preserve = run_url and devin is None and verdict is not None
+    if run_url and not preserve:
+        publish("pending", "PII audit in progress")
+    try:
+        files = github.pages(f"{endpoint}/files", pr["changed_files"])
+        if any(needs_blob_check(file) for file in files):
+            comparison = github.request(f"compare/{sha(pr['base']['sha'])}...{head}?per_page=1")
+            files = list(verify_patchless_files(github, files, comparison["merge_base_commit"]["sha"]))
+        commits = github.pages(f"{endpoint}/commits", pr["commits"])
+        findings = list(scan_pr(pr, files, commits, allowlist))
+        findings.extend(scan_history(github, commits, allowlist))
+        findings.extend(scan_conversation(github, number, pr["comments"], allowlist))
+        if devin is not None:
+            findings.extend(devin.findings)
+        if snapshot(github.request(endpoint)) != snapshot(pr):
+            raise ValueError("PR changed during the audit")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        if preserve and previous["state"] == "success":
+            publish("pending", "PII audit did not complete")
+        raise
+    if verdict == "fail" and devin is None:
+        findings.append(Finding("Devin review", "PR", "Withheld", "Resolve the Devin findings and request a new review."))
     if summary_path:
         summary = render_summary(findings)
-        if not findings and devin is None:
+        if not findings and verdict is None:
             summary = f"## PII audit\n\n{WAITING}.\n"
         summary_path.write_text(summary, encoding="utf-8")
     if run_url:
         if findings:
-            github.status(head, "failure", f"PII findings: {len(findings)}; see Details", run_url)
-        elif devin is not None:
-            github.status(head, "success", "PII audit passed", run_url)
+            publish("failure", f"PII findings: {len(findings)}; see Details")
+        elif verdict == "pass":
+            if not preserve or previous["state"] != "success":
+                publish("success", "PII audit passed")
         else:
-            github.status(head, "pending", WAITING, run_url)
+            publish("pending", WAITING)
     return findings
 
 

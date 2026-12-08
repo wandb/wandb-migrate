@@ -21,8 +21,10 @@ commit metadata, using the same exceptions as for email in text. Changing
 
 Actions scans PR conversation comments on every audit and reruns the scan
 when a comment is created, edited, or deleted. Conversation comments are not
-part of Devin's snapshot. Inline review comments and review bodies are not
-scanned yet.
+part of Devin's snapshot. Anyone who can comment on the PR can trigger a
+rescan; the workflow treats the text as untrusted data and reports only
+masked findings. Standalone issues, inline review comments, and review
+bodies are not scanned.
 
 1. Confirm the organization has approved the Devin processing path for raw
    PR content before enabling the automation. Install or authorize the
@@ -47,14 +49,22 @@ scanned yet.
    and a Devin review attempt. Without a current approval, a clean scan
    stays pending until an approved review triggers Devin. Editing the PR
    title or body also resets a clean scan to pending on the same head SHA.
-   A comment event likewise rescans and resets to pending if clean: it
-   does not change the digest, but the scan does not reuse an earlier
-   dispatch. Submit a fresh approval after a clean scan if it remains
-   pending (for example, if Devin ran before the pattern status was
-   available or a queued run was superseded).
+   A clean rescan preserves a matching Devin pass. Actions records the
+   validated verdict, PR number, and title/body snapshot digest in the
+   commit status description. Rescans read only the latest audit status
+   on the current head and reuse a verdict only if GitHub identifies the
+   status creator as GitHub Actions and the PR and digest match. A pattern
+   finding still fails the audit; removing it restores success if the
+   Devin pass still matches. A Devin failure still requires a new verdict.
+   Older statuses without the marker need a fresh Devin verdict.
 
-GitHub may replace queued jobs in a concurrency group; it does not interrupt
-the running audit. A successful commit status can remain visible after a
-title, body, or comment change until the next Actions run publishes pending; this design does
-not make metadata edits and status updates atomic. Commit statuses also key
-on SHA rather than PR number, so PRs sharing the same head can share status.
+At the workflow level, GitHub coalesces queued comment runs per PR without
+replacing a queued PR or verdict run. At the job level, every event takes
+the same per-PR writer slot and scans current PR data. The shared queue
+retains up to 100 waiting jobs instead of replacing a waiting job with
+each new arrival. If that queue fills, GitHub cancels new arrivals.
+Comment bursts still use Actions minutes and API quota. Metadata changes
+and status writes are not atomic: a previous success can remain visible
+until the next scan detects a change or finding. Commit statuses also key
+on SHA rather than PR number, so PRs sharing a head can share the merge
+status even though they cannot reuse each other's Devin verdict.

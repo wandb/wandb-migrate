@@ -364,7 +364,7 @@ def test_audit_fails_closed_on_incomplete_conversation_comments(scenario):
           "draft": False, "state": "open", "title": "Fixture PR", "body": "",
           "changed_files": 0, "commits": 0, "comments": 2}
     rows = [row] if scenario == "missing-row" else [row, dict(row, id=1 if scenario == "duplicate-row" else 2)]
-    github.request = Mock(side_effect=[pr, {}, rows, dict(pr, comments=3)])
+    github.request = Mock(side_effect=[pr, [], {}, rows, dict(pr, comments=3)])
     with pytest.raises(ValueError, match="Incomplete|PR changed"):
         audit.audit(github, 1, set(), run_url="https://example.org/run")
     assert [call.args[1]["state"] for call in github.request.call_args_list if len(call.args) == 2] == ["pending"]
@@ -446,6 +446,9 @@ def test_rejects_untrusted_or_unsafe_dispatch(scenario):
 
 def test_workflow_uses_one_status_and_serializes_all_events():
     workflow = (ROOT / ".github" / "workflows" / "pii-audit.yml").read_text(encoding="utf-8")
+    assert "\nconcurrency:\n  group: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request" in workflow
+    assert "format('pii-comment-{0}', github.event.issue.number) || format('pii-audit-run-{0}', github.run_id)" in workflow
+    assert "\n      queue: max\n" in workflow
     assert "\n  pull_request:\n    branches: [main]\n    types: [opened, reopened, synchronize, edited, ready_for_review]\n" in workflow
     assert "pull_request_target" not in workflow
     assert "github.event.pull_request.head.repo.full_name != github.repository" in workflow
@@ -457,6 +460,70 @@ def test_workflow_uses_one_status_and_serializes_all_events():
     assert "github.event_name == 'issue_comment' && github.event.issue.pull_request" in workflow
     assert "github.event.pull_request.number || github.event.issue.number || github.event.client_payload.pr_number" in workflow
     assert "cancel-in-progress: false" in workflow
+
+
+def test_latest_audit_status_uses_creator_from_individual_statuses():
+    github = audit.GitHub("fixture")
+    unrelated = {"context": "other"}
+    latest = {"context": "pii-audit", "creator": {"id": 41898282}, "state": "failure"}
+    github.request = Mock(side_effect=[[unrelated] * 100, [unrelated, latest, {"context": "pii-audit"}]])
+    assert github.latest_audit_status(HEAD) == latest
+    assert [call.args[0] for call in github.request.call_args_list] == [
+        f"commits/{HEAD}/statuses?per_page=100&page=1", f"commits/{HEAD}/statuses?per_page=100&page=2",
+    ]
+
+
+@pytest.mark.parametrize("invalidate", [None, "title", "body", "creator", "pr-number", "head", "devin-fail"])
+def test_comment_scan_only_reuses_a_current_trusted_devin_pass(invalidate):
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}},
+          "base": {"sha": "b" * 40, "ref": "main"}, "state": "open", "draft": False,
+          "title": "Fixture PR", "body": "", "changed_files": 0, "commits": 0, "comments": 0}
+    github = Mock()
+    status = {}
+    rows = []
+
+    def publish(head, state, description, run_url):
+        status[head] = {"state": state, "description": description, "creator": {"id": 41898282}}
+
+    github.request.return_value = pr
+    github.latest_audit_status.side_effect = status.get
+    github.status.side_effect = publish
+    github.pages.side_effect = lambda path, _: rows if path == "issues/1/comments" else []
+    run_url = "https://example.org/run"
+    _, verdict = audit.dispatch_verdict(dispatch(pr), "123")
+    audit.audit(github, 1, set(), run_url=run_url, devin=verdict)
+    assert status[HEAD]["state"] == "success"
+    number = 1
+    if invalidate in {"title", "body"}:
+        pr[invalidate] = "Changed after approval"
+    elif invalidate == "creator":
+        status[HEAD]["creator"]["id"] = 123
+    elif invalidate == "head":
+        pr["head"]["sha"] = "c" * 40
+    elif invalidate == "pr-number":
+        number = 2
+    elif invalidate == "devin-fail":
+        _, verdict = audit.dispatch_verdict(dispatch(pr, [
+            {"type": "name", "location": "PR body", "masked_value": "[withheld]"},
+        ]), "123")
+        audit.audit(github, 1, set(), run_url=run_url, devin=verdict)
+    github.status.reset_mock()
+    rows.append({"id": 42, "body": "Clean comment"})
+    pr["comments"] = 1
+    audit.audit(github, number, set(), run_url=run_url, ignore_ineligible=True)
+    current = status[pr["head"]["sha"]]["state"]
+    if invalidate is not None:
+        assert current == ("failure" if invalidate == "devin-fail" else "pending")
+        return
+    assert current == "success"
+    github.status.assert_not_called()
+    rows[0]["body"] = "synthetic" + "@" + "mail.test"
+    assert audit.audit(github, 1, set(), run_url=run_url, ignore_ineligible=True)
+    assert status[HEAD]["state"] == "failure"
+    rows.clear()
+    pr["comments"] = 0
+    assert not audit.audit(github, 1, set(), run_url=run_url, ignore_ineligible=True)
+    assert status[HEAD]["state"] == "success"
 
 
 @pytest.mark.parametrize("event_name", ["pull_request", "issue_comment", "repository_dispatch"])

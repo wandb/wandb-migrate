@@ -43,6 +43,9 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 - The PII audit also checks Git commit author and committer emails, even
   when neither address appears in the commit message.
 - Outdated Devin verdicts no longer reset the current PII audit status.
+- Clean PR comments no longer reset a current Devin pass. A comment with
+  PII still fails; removing it restores a matching pass. Comment bursts
+  no longer replace queued PR or verdict scans.
 
 - The PII audit treats exact `noreply` and `no-reply` email local parts as
   placeholders on any domain, regardless of case. It also accepts documented

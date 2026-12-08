@@ -14,6 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 REPO = "wandb/wandb-migrate"
 API = f"https://api.github.com/repos/{REPO}"
+RUNS_URL = f"https://github.com/{REPO}/actions/runs/"
 CONTEXT = "pii-audit"
 GITHUB_ACTIONS_BOT_ID = 41898282
 DEVIN_EVENT = "pii-devin-verdict"
@@ -364,13 +365,13 @@ def snapshot_digest(pr):
 
 def stored_verdict(status, marker):
     if not status or (status.get("creator") or {}).get("id") != GITHUB_ACTIONS_BOT_ID:
-        return None
+        return None, None
     description = status["description"]
     if isinstance(description, str):
-        for verdict in ("pass", "fail"):
-            if description.endswith(f"; Devin {verdict} {marker}"):
-                return verdict
-    return None
+        match = re.search(rf"; Devin (pass|fail) {re.escape(marker)}(?:/([1-9][0-9]{{0,19}}))?\Z", description)
+        if match:
+            return match[1], match[2]
+    return None, None
 
 
 def devin_location_fix(location):
@@ -454,22 +455,26 @@ def audit(github, number, allowlist=None, *, expected_head=None, run_url=None, s
         return []
     pr, head = target
     findings = []
-    previous, verdict, marker = {}, None, None
+    previous, verdict, marker, verdict_run_id = {}, None, None, None
     pending_written = False
 
-    def publish(state, description):
+    def publish(state, description, details_url=None):
         if verdict:
             description += f"; Devin {verdict} {marker}"
-        github.status(head, state, description, run_url)
+            if verdict_run_id:
+                description += f"/{verdict_run_id}"
+        github.status(head, state, description, details_url or run_url)
 
     try:
         if run_url:
             marker = f"#{number}/{snapshot_digest(pr)}"
             if devin is not None:
                 verdict = "fail" if devin.findings else "pass"
+                if verdict == "fail" and (run := re.fullmatch(re.escape(RUNS_URL) + r"([1-9][0-9]{0,19})", run_url)):
+                    verdict_run_id = run[1]
             else:
                 previous = github.latest_audit_status(head)
-                verdict = stored_verdict(previous, marker)
+                verdict, verdict_run_id = stored_verdict(previous, marker)
             preserve = devin is None and verdict is not None
             if not preserve:
                 publish("pending", "PII audit in progress")
@@ -488,17 +493,25 @@ def audit(github, number, allowlist=None, *, expected_head=None, run_url=None, s
             findings.extend(devin.findings)
         if snapshot(github.request(endpoint)) != snapshot(pr):
             raise ValueError("PR changed during the audit")
-        if verdict == "fail" and devin is None:
+        retained_failure = verdict == "fail" and devin is None
+        retained_failure_only = retained_failure and not findings
+        original_details = RUNS_URL + verdict_run_id if retained_failure and verdict_run_id else None
+        if retained_failure:
             findings.append(Finding("Devin review", "PR", "Withheld", "Resolve the Devin findings and request a new review."))
         if summary_path:
             summary = render_summary(findings)
             if not findings and verdict is None:
                 summary = f"## PII audit\n\n{WAITING}.\n"
+            if original_details:
+                summary += f"\n[See the original masked Devin findings]({original_details}).\n"
             summary_path.write_text(summary, encoding="utf-8")
         if run_url:
             pending_written = False
-            if findings:
-                publish("failure", f"PII findings: {len(findings)}; see Details")
+            if retained_failure_only:
+                if previous["state"] != "failure" or (original_details and previous.get("target_url") != original_details):
+                    publish("failure", "Devin found PII", original_details)
+            elif findings:
+                publish("failure", f"PII findings: {len(findings)}")
             elif verdict == "pass":
                 if not preserve or previous["state"] != "success":
                     publish("success", "PII audit passed")
@@ -558,7 +571,7 @@ def main():
                 raise ValueError("Invalid audit event")
             findings = audit(github, number, expected_head=expected_head, devin=devin,
                              ignore_ineligible=event_name == "issue_comment",
-                             run_url=f"https://github.com/{REPO}/actions/runs/{run}",
+                             run_url=RUNS_URL + run,
                              summary_path=Path(os.environ.get("GITHUB_STEP_SUMMARY", "")))
         return int(bool(findings))
     except UnsupportedForkPR:

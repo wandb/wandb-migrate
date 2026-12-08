@@ -56,6 +56,9 @@ bodies are not scanned.
    status creator as GitHub Actions and the PR and digest match. A pattern
    finding still fails the audit; removing it restores success if the
    Devin pass still matches. A Devin failure still requires a new verdict.
+   Clean rescans keep the failure's Details link pointed at the original
+   masked findings. A rescan that finds new PII links back to those findings
+   from its own summary.
    Older statuses without the marker need a fresh Devin verdict.
 
 At the workflow level, GitHub coalesces queued comment runs per PR without

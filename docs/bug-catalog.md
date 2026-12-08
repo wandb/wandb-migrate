@@ -37,6 +37,7 @@ source of truth for the current counts; this page doesn't copy them.
 
 | Bug | Found | Fix | Class |
 |---|---|---|---|
+| `pii-audit-rescan-hides-devin-findings` | PR #2 review | Keep the original masked Devin failure linked across comment rescans | silent-loss |
 | `pii-audit-review-starts-before-pattern-status` | PR #2 review | Poll for the triggering head's status within a bounded wait while rechecking eligibility and approval | server-semantics |
 | `pii-audit-flags-historical-template` | PR #6 live probe | Reword the live fixture and allowlist the exact benign pattern match in commit history | tolerance-masks-drift |
 | `pii-audit-incomplete-rescan-preserves-success` | PR #2 review | Clear success on incomplete scans, preferring failure when findings are known | false-success |

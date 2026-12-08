@@ -561,6 +561,44 @@ def test_comment_scan_only_reuses_a_current_trusted_devin_pass(invalidate):
     assert status[HEAD]["state"] == "success"
 
 
+def test_comment_rescan_keeps_original_masked_devin_findings_visible(tmp_path):
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}},
+          "base": {"sha": "b" * 40, "ref": "main"}, "state": "open", "draft": False,
+          "title": "Fixture PR", "body": "", "changed_files": 0, "commits": 0, "comments": 0}
+    github = Mock()
+    github.request.return_value = pr
+    status, comments = {}, []
+    github.pages.side_effect = lambda path, _: comments if path == "issues/1/comments" else []
+    github.latest_audit_status.return_value = status
+
+    def publish(head, state, description, run_url):
+        status.update(state=state, description=description, creator={"id": 41898282}, target_url=run_url)
+
+    github.status.side_effect = publish
+    runs = f"https://github.com/{audit.REPO}/actions/runs/"
+    original, latest = tmp_path / "verdict", tmp_path / "rescan"
+    _, verdict = audit.dispatch_verdict(dispatch(pr, [
+        {"type": "name", "location": "PR title", "masked_value": "J*** D***"},
+    ]), "123")
+    assert audit.audit(github, 1, set(), run_url=runs + "100", summary_path=original, devin=verdict)
+    assert "J*** D***" in original.read_text()
+    assert audit.audit(github, 1, set(), run_url=runs + "101", summary_path=latest)
+    assert (status["state"], status["target_url"]) == ("failure", runs + "100")
+    assert runs + "100" in latest.read_text()
+
+    comments.append({"id": 42, "body": "synthetic" + "@" + "mail.test"})
+    pr["comments"] = 1
+    assert audit.audit(github, 1, set(), run_url=runs + "102", summary_path=latest)
+    assert (status["state"], status["target_url"]) == ("failure", runs + "102")
+    assert "s***@mail.test" in latest.read_text() and runs + "100" in latest.read_text()
+
+    pr["comments"] = 0
+    comments.clear()
+    assert audit.audit(github, 1, set(), run_url=runs + "103", summary_path=latest)
+    assert (status["state"], status["target_url"]) == ("failure", runs + "100")
+    assert runs + "100" in latest.read_text()
+
+
 @pytest.mark.parametrize("stage,expected", [
     ("pr-lookup", "pending"), ("status-lookup", "pending"),
     ("initial-write", "pending"), ("final-write", "failure"),

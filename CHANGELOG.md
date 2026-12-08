@@ -52,6 +52,8 @@ under **Unreleased** (`scripts/check.sh` enforces it).
   commit history and logs safe API diagnostics when status operations fail.
 - Devin waits briefly for the first pattern status on an approved PR head
   instead of dropping the review if Actions has not published it yet.
+- Comment rescans keep the original masked findings for a current Devin
+  failure accessible.
 
 - The PII audit treats exact `noreply` and `no-reply` email local parts as
   placeholders on any domain, regardless of case. It also accepts documented

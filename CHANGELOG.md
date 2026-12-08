@@ -48,6 +48,12 @@ under **Unreleased** (`scripts/check.sh` enforces it).
   no longer replace queued PR or verdict scans.
 - An incomplete PII rescan now attempts to replace a previous success
   with pending, or failure if it already found PII.
+- The PII audit no longer flags its own synthetic email template in
+  commit history and logs safe API diagnostics when status operations fail.
+- Devin waits briefly for the first pattern status on an approved PR head
+  instead of dropping the review if Actions has not published it yet.
+- Comment rescans keep the original masked findings for a current Devin
+  failure accessible.
 
 - The PII audit treats exact `noreply` and `no-reply` email local parts as
   placeholders on any domain, regardless of case. It also accepts documented

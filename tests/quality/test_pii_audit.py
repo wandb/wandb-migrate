@@ -101,8 +101,33 @@ def test_devin_verdict_accepts_commit_metadata_email_location(field):
 def test_noreply_placeholders_do_not_require_an_allowlisted_domain(local):
     email = f"{local}@mail.test"
     commits = [{"sha": HEAD, "commit": {"message": f"Co-authored-by: Example Bot <{email}>"}}]
-    pr = {"title": "", "body": f'{{"customer_email": "{email}"}}'}
+    pr = {"title": "", "body": json.dumps({"customer_" + "email": email})}
     assert not list(audit.scan_pr(pr, [], commits, set()))
+
+
+def test_historical_customer_email_template_does_not_fail_audit():
+    allowlist = audit.load_allowlist(ROOT / ".pii-allowlist")
+    field = "customer_" + "email"
+    historical_line = f"""pr = {{"body": f'{{{{"{field}": "{{email}}"}}}}'}}"""
+    assert not list(audit.scan(historical_line, "fixture:56", "", allowlist))
+    unrelated = "synthetic" + "@" + "mail.test"
+    assert list(audit.scan(json.dumps({field: unrelated}), "PR body", "", allowlist))
+
+
+@pytest.mark.parametrize("operation,endpoint,payload", [
+    ("status lookup", f"commits/{HEAD}/statuses?per_page=100", None),
+    ("status write", f"statuses/{HEAD}", {"state": "pending"}),
+])
+def test_api_error_reports_safe_operation_and_code(operation, endpoint, payload, capsys):
+    fixture = "synthetic" + "@" + "mail.test"
+    error = HTTPError(f"https://example.org/{fixture}", 403, fixture, None, None)
+    github = audit.GitHub("fixture")
+    github.opener.open = Mock(side_effect=error)
+    with pytest.raises(HTTPError):
+        github.request(endpoint, payload)
+    captured = capsys.readouterr()
+    assert f"GitHub {operation} failed: HTTP 403." in captured.err
+    assert fixture not in captured.err + captured.out
 
 
 @pytest.mark.parametrize("local", ["author", "noreplyx", "123+noreply", "no-reply+tag"])
@@ -282,6 +307,15 @@ def test_snapshot_digest_is_canonical_and_distinguishes_null_body():
     assert audit.snapshot_digest(pr) == audit.hashlib.sha256(encoded).hexdigest()
     assert audit.snapshot_digest(pr) != audit.snapshot_digest(dict(pr, body=""))
     assert audit.snapshot_digest(pr) == audit.snapshot_digest(dict(pr, comments=1))
+
+
+def test_devin_skill_waits_for_the_trigger_heads_first_audit_status():
+    skill = (ROOT / ".claude/skills/pii-audit-review/SKILL.md").read_text(encoding="utf-8")
+    preflight = skill.split("2. Only use", 1)[0]
+    assert "If the status is missing, poll the same head" in preflight
+    assert "at most 5 minutes" in preflight
+    assert "Stop immediately on failure" in preflight
+    assert "If it is missing or is a\n   failure, stop" not in preflight
 
 
 @pytest.mark.parametrize("scenario,final", [
@@ -525,6 +559,44 @@ def test_comment_scan_only_reuses_a_current_trusted_devin_pass(invalidate):
     pr["comments"] = 0
     assert not audit.audit(github, 1, set(), run_url=run_url, ignore_ineligible=True)
     assert status[HEAD]["state"] == "success"
+
+
+def test_comment_rescan_keeps_original_masked_devin_findings_visible(tmp_path):
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}},
+          "base": {"sha": "b" * 40, "ref": "main"}, "state": "open", "draft": False,
+          "title": "Fixture PR", "body": "", "changed_files": 0, "commits": 0, "comments": 0}
+    github = Mock()
+    github.request.return_value = pr
+    status, comments = {}, []
+    github.pages.side_effect = lambda path, _: comments if path == "issues/1/comments" else []
+    github.latest_audit_status.return_value = status
+
+    def publish(head, state, description, run_url):
+        status.update(state=state, description=description, creator={"id": 41898282}, target_url=run_url)
+
+    github.status.side_effect = publish
+    runs = f"https://github.com/{audit.REPO}/actions/runs/"
+    original, latest = tmp_path / "verdict", tmp_path / "rescan"
+    _, verdict = audit.dispatch_verdict(dispatch(pr, [
+        {"type": "name", "location": "PR title", "masked_value": "J*** D***"},
+    ]), "123")
+    assert audit.audit(github, 1, set(), run_url=runs + "100", summary_path=original, devin=verdict)
+    assert "J*** D***" in original.read_text()
+    assert audit.audit(github, 1, set(), run_url=runs + "101", summary_path=latest)
+    assert (status["state"], status["target_url"]) == ("failure", runs + "100")
+    assert runs + "100" in latest.read_text()
+
+    comments.append({"id": 42, "body": "synthetic" + "@" + "mail.test"})
+    pr["comments"] = 1
+    assert audit.audit(github, 1, set(), run_url=runs + "102", summary_path=latest)
+    assert (status["state"], status["target_url"]) == ("failure", runs + "102")
+    assert "s***@mail.test" in latest.read_text() and runs + "100" in latest.read_text()
+
+    pr["comments"] = 0
+    comments.clear()
+    assert audit.audit(github, 1, set(), run_url=runs + "103", summary_path=latest)
+    assert (status["state"], status["target_url"]) == ("failure", runs + "100")
+    assert runs + "100" in latest.read_text()
 
 
 @pytest.mark.parametrize("stage,expected", [

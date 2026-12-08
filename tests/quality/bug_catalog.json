@@ -14,6 +14,36 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-rescan-hides-devin-findings",
+   "found": "PR #2 review",
+   "fix": "Preserve the original masked Devin failure link when rescanning comments",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_comment_rescan_keeps_original_masked_devin_findings_visible"
+   ]
+  },
+  {
+   "id": "pii-audit-review-starts-before-pattern-status",
+   "found": "PR #2 review",
+   "fix": "Poll for the triggering head's audit status for a bounded interval before abandoning a review",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_devin_skill_waits_for_the_trigger_heads_first_audit_status"
+   ]
+  },
+  {
+   "id": "pii-audit-flags-historical-template",
+   "found": "PR #6 live probe",
+   "fix": "Reword the active fixture and allowlist only the exact historical template fingerprint",
+   "class": "tolerance-masks-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_historical_customer_email_template_does_not_fail_audit"
+   ]
+  },
+  {
    "id": "pii-audit-incomplete-rescan-preserves-success",
    "found": "PR #2 review",
    "fix": "Attempt a non-passing status on incomplete rescans and keep findings detected before the error",

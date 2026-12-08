@@ -4,6 +4,8 @@ on:
   pull_request_target:
     branches: [main]
     types: [opened, reopened, synchronize, edited, ready_for_review]
+  issue_comment:
+    types: [created, edited, deleted]
   repository_dispatch:
     types: [pii-devin-verdict]
 
@@ -18,10 +20,11 @@ jobs:
     if: >-
       github.repository == 'wandb/wandb-migrate' &&
       ((github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+       (github.event_name == 'issue_comment' && github.event.issue.pull_request) ||
        (github.event_name == 'repository_dispatch' && vars.PII_DEVIN_SENDER_ID != '' &&
         format('{0}', github.event.sender.id) == vars.PII_DEVIN_SENDER_ID))
     concurrency:
-      group: pii-audit-${{ github.event.pull_request.number || github.event.client_payload.pr_number }}
+      group: pii-audit-${{ github.event.pull_request.number || github.event.issue.number || github.event.client_payload.pr_number }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10

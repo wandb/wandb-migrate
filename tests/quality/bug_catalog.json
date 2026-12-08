@@ -14,6 +14,18 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-misses-conversation-comments",
+   "found": "PR #2 review",
+   "fix": "Scan all PR conversation comments and withhold success when pagination is incomplete",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_dispatch_reruns_scan_and_requires_a_current_verdict",
+    "tests/quality/test_pii_audit.py::test_audit_reads_all_conversation_comment_pages",
+    "tests/quality/test_pii_audit.py::test_audit_fails_closed_on_incomplete_conversation_comments"
+   ]
+  },
+  {
    "id": "pii-audit-flags-noreply-placeholders",
    "found": "PR #2 review",
    "fix": "Accept exact noreply and no-reply local parts and documented coding-agent addresses without new domain exceptions",

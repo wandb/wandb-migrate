@@ -13,11 +13,14 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 ### Added
 
 - Added a GitHub Actions PII check for pull requests. It scans PR text and commit history and reports masked findings with locations and suggested fixes.
+- The PII audit also scans PR conversation comments and reruns when they
+  are created, edited, or deleted.
 
 ### Changed
 
 - The `pii-audit` merge status stays pending after a clean pattern scan until
-  approval triggers a matching Devin review. GitHub Actions alone publishes
+  a matching Devin review arrives. New approvals trigger a review, as do
+  pushes when a current approval still exists. GitHub Actions alone publishes
   the final status.
 
 - Added Python 3.14 and 3.15 support (`requires-python = ">=3.11,<3.16"`,

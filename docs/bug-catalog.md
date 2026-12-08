@@ -37,6 +37,7 @@ source of truth for the current counts; this page doesn't copy them.
 
 | Bug | Found | Fix | Class |
 |---|---|---|---|
+| `pii-audit-misses-conversation-comments` | PR #2 review | Scan all PR conversation comments and withhold success when pagination is incomplete | silent-loss |
 | `pii-audit-flags-noreply-placeholders` | PR #2 review | Accept exact `noreply` and `no-reply` local parts and documented coding-agent addresses without new domain exceptions | tolerance-masks-drift |
 | `pii-audit-rejects-metadata-only-changes` | PR #2 review | Accept deleted files and verify identical blob IDs for metadata-only changes | tolerance-masks-drift |
 | `pii-audit-misses-parenthesized-phones` | PR #2 review | Recognize parenthesized area codes without a following space | silent-loss |

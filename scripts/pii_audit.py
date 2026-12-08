@@ -251,6 +251,20 @@ def scan_history(github, commits, allowlist):
             yield from scan_patch(file, i, allowlist, commit=commit)
 
 
+def scan_conversation(github, number, expected, allowlist):
+    if type(expected) is not int or expected < 0:
+        raise ValueError("Invalid comment count")
+    seen = set()
+    for row in github.pages(f"issues/{number}/comments", expected):
+        comment_id, body = row["id"], row["body"]
+        if type(comment_id) is not int or comment_id < 1 or not isinstance(body, str):
+            raise ValueError("Invalid comment data")
+        if comment_id in seen:
+            raise ValueError("Incomplete comment data")
+        seen.add(comment_id)
+        yield from scan(body, f"PR comment {comment_id}", "Edit or delete the comment.", allowlist)
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -302,7 +316,7 @@ class GitHub:
 
 def snapshot(pr):
     return (pr["head"]["sha"], pr["base"]["sha"], pr["base"]["ref"], pr["draft"],
-            pr["state"], pr["title"], pr["body"])
+            pr["state"], pr["title"], pr["body"], pr["comments"])
 
 
 def snapshot_digest(pr):
@@ -353,12 +367,15 @@ def dispatch_verdict(event, sender_id):
     return number, DevinVerdict(head, digest, tuple(findings))
 
 
-def audit(github, number, allowlist, *, expected_head=None, run_url=None, summary_path=None, devin=None):
+def audit(github, number, allowlist, *, expected_head=None, run_url=None, summary_path=None,
+          devin=None, ignore_ineligible=False):
     endpoint = f"pulls/{number}"
     pr = github.request(endpoint)
-    head = sha(pr["head"]["sha"])
     if pr["draft"] or pr["state"] != "open" or pr["base"]["ref"] != "main":
+        if ignore_ineligible:
+            return []
         raise ValueError("PR is no longer eligible")
+    head = sha(pr["head"]["sha"])
     if run_url:
         if expected_head is not None and head != expected_head:
             raise ValueError("Stale head")
@@ -370,6 +387,7 @@ def audit(github, number, allowlist, *, expected_head=None, run_url=None, summar
     commits = github.pages(f"{endpoint}/commits", pr["commits"])
     findings = list(scan_pr(pr, files, commits, allowlist))
     findings.extend(scan_history(github, commits, allowlist))
+    findings.extend(scan_conversation(github, number, pr["comments"], allowlist))
     matching_verdict = devin is not None and devin.head == head and devin.digest == snapshot_digest(pr)
     if matching_verdict:
         findings.extend(devin.findings)
@@ -420,12 +438,20 @@ def main():
             if event_name == "pull_request_target":
                 pr = event["pull_request"]
                 number, expected_head, devin = int(pr["number"]), sha(pr["head"]["sha"]), None
+            elif event_name == "issue_comment":
+                issue = event["issue"]
+                if "pull_request" not in issue:
+                    return 0
+                number, expected_head, devin = issue["number"], None, None
+                if type(number) is not int or number < 1:
+                    raise ValueError("Invalid PR number")
             elif event_name == "repository_dispatch":
                 number, devin = dispatch_verdict(event, os.environ.get("PII_DEVIN_SENDER_ID", ""))
                 expected_head = None
             else:
                 raise ValueError("Invalid audit event")
             findings = audit(github, number, allowlist, expected_head=expected_head, devin=devin,
+                             ignore_ineligible=event_name == "issue_comment",
                              run_url=f"https://github.com/{REPO}/actions/runs/{run}",
                              summary_path=Path(os.environ["GITHUB_STEP_SUMMARY"]))
         return int(bool(findings))

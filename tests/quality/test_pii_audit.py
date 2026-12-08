@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -151,11 +152,11 @@ def test_audit_fails_for_sensitive_line_removed_before_the_pr_head():
     first = "b" * 40
     pr = {"head": {"sha": HEAD}, "base": {"sha": "c" * 40, "ref": "main"},
           "draft": False, "state": "open", "title": "Fixture PR", "body": "",
-          "changed_files": 0, "commits": 2}
+          "changed_files": 0, "commits": 2, "comments": 0}
     rows = [{"sha": commit, "commit": {"message": "Update fixture"}} for commit in (first, HEAD)]
     gh = Mock()
     gh.request.return_value = pr
-    gh.pages.side_effect = [[], rows]
+    gh.pages.side_effect = [[], rows, []]
     added = {"filename": "fixture.txt", "additions": 1, "patch": f"@@ -0,0 +1 @@\n+{raw}"}
     removed = {"filename": "fixture.txt", "additions": 0, "patch": f"@@ -1 +0,0 @@\n-{raw}"}
     gh.commit_files.side_effect = [([added], "c" * 40), ([removed], first)]
@@ -185,7 +186,8 @@ def test_audit_posts_status_on_head_and_fails_closed(tmp_path, scenario, final):
     email = "synthetic" + "@" + "mail.test"
     pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
           "draft": False, "state": "open", "title": "Fixture PR",
-          "body": email if scenario == "finding" else "", "changed_files": 1, "commits": 0}
+          "body": email if scenario == "finding" else "", "changed_files": 1, "commits": 0,
+          "comments": 0}
     latest = dict(pr, body="Changed since scan") if scenario == "stale" else pr
     additions = 0 if scenario == "binary" else 2 if scenario == "truncated" else 1
     file = {"filename": "fixture.txt", "status": "added", "additions": additions}
@@ -193,7 +195,7 @@ def test_audit_posts_status_on_head_and_fails_closed(tmp_path, scenario, final):
         file["patch"] = "@@ -0,0 +1 @@\n+synthetic"
     gh = Mock()
     gh.request.side_effect = [pr, latest]
-    gh.pages.side_effect = [[file], []]
+    gh.pages.side_effect = [[file], [], []]
     summary = tmp_path / "summary"
     options = {"expected_head": HEAD, "run_url": "https://github.com/example/repo/actions/runs/1",
                "summary_path": summary}
@@ -232,17 +234,18 @@ def test_snapshot_digest_is_canonical_and_distinguishes_null_body():
     encoded = ('["' + HEAD + '","Fixture \\u2603",null]').encode()
     assert audit.snapshot_digest(pr) == audit.hashlib.sha256(encoded).hexdigest()
     assert audit.snapshot_digest(pr) != audit.snapshot_digest(dict(pr, body=""))
+    assert audit.snapshot_digest(pr) == audit.snapshot_digest(dict(pr, comments=1))
 
 
 @pytest.mark.parametrize("scenario,final", [
-    ("pass", "success"), ("fail", "failure"), ("pattern-hit", "failure"),
+    ("pass", "success"), ("fail", "failure"), ("pattern-hit", "failure"), ("comment-hit", "failure"),
     ("edited-title", "pending"), ("edited-body", "pending"), ("new-head", "pending"),
 ])
 def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario, final):
     raw = "synthetic" + "@" + "mail.test"
     pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
           "draft": False, "state": "open", "title": "Fixture PR", "body": "",
-          "changed_files": 0, "commits": 0}
+          "changed_files": 0, "commits": 0, "comments": int(scenario == "comment-hit")}
     if scenario == "pattern-hit":
         pr["body"] = raw
     rows = [{"type": "name", "location": "fixture.txt:12", "masked_value": "J*** D***"}]
@@ -254,7 +257,7 @@ def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario,
     number, verdict = audit.dispatch_verdict(event, "123")
     gh = Mock()
     gh.request.return_value = pr
-    gh.pages.side_effect = [[], []]
+    gh.pages.side_effect = [[], [], [{"id": 42, "body": raw}] if pr["comments"] else []]
     summary = tmp_path / "summary"
     findings = audit.audit(gh, number, set(), devin=verdict,
                            run_url="https://example.org/run", summary_path=summary)
@@ -265,6 +268,63 @@ def test_dispatch_reruns_scan_and_requires_a_current_verdict(tmp_path, scenario,
     assert raw not in rendered
     if scenario == "fail":
         assert "| name | \x60fixture.txt:12\x60 | \x60J*** D***\x60 | Replace it with synthetic data" in rendered
+    if scenario == "comment-hit":
+        assert "| email | `PR comment 42` | `s***@mail.test` | Edit or delete the comment." in rendered
+
+
+def test_audit_reads_all_conversation_comment_pages():
+    github = audit.GitHub("fixture")
+    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+          "draft": False, "state": "open", "title": "Fixture PR", "body": "",
+          "changed_files": 0, "commits": 0, "comments": 101}
+    rows = [{"id": i, "body": "Clean comment"} for i in range(1, 102)]
+    github.request = Mock(side_effect=[pr, rows[:100], rows[100:], pr])
+    assert audit.audit(github, 1, set()) == []
+    assert [call.args[0] for call in github.request.call_args_list] == [
+        "pulls/1", "issues/1/comments?per_page=100&page=1", "issues/1/comments?per_page=100&page=2", "pulls/1",
+    ]
+
+
+@pytest.mark.parametrize("scenario", ["missing-row", "duplicate-row", "changed-count"])
+def test_audit_fails_closed_on_incomplete_conversation_comments(scenario):
+    github = audit.GitHub("fixture")
+    row = {"id": 1, "body": "Clean comment"}
+    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "main"},
+          "draft": False, "state": "open", "title": "Fixture PR", "body": "",
+          "changed_files": 0, "commits": 0, "comments": 2}
+    rows = [row] if scenario == "missing-row" else [row, dict(row, id=1 if scenario == "duplicate-row" else 2)]
+    github.request = Mock(side_effect=[pr, {}, rows, dict(pr, comments=3)])
+    with pytest.raises(ValueError, match="Incomplete|PR changed"):
+        audit.audit(github, 1, set(), run_url="https://example.org/run")
+    assert [call.args[1]["state"] for call in github.request.call_args_list if len(call.args) == 2] == ["pending"]
+
+
+@pytest.mark.parametrize("scenario", ["issue", "draft", "closed", "other-base", "eligible"])
+def test_issue_comment_event_only_audits_eligible_prs(tmp_path, monkeypatch, scenario):
+    issue = {"number": 1}
+    if scenario != "issue":
+        issue["pull_request"] = {}
+    event = tmp_path / "event"
+    event.write_text(json.dumps({"repository": {"full_name": audit.REPO}, "issue": issue, "action": "created"}))
+    for key, value in {"GITHUB_TOKEN": "fixture", "GITHUB_EVENT_NAME": "issue_comment", "GITHUB_RUN_ID": "1",
+                       "GITHUB_EVENT_PATH": str(event), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr("sys.argv", ["pii_audit.py"])
+    github = Mock()
+    pr = {"head": {"sha": HEAD}, "base": {"sha": "b" * 40, "ref": "dev" if scenario == "other-base" else "main"},
+          "draft": scenario == "draft", "state": "closed" if scenario == "closed" else "open",
+          "title": "Fixture PR", "body": "", "changed_files": 0, "commits": 0, "comments": 0}
+    github.request.return_value = pr
+    github.pages.return_value = []
+    monkeypatch.setattr(audit, "GitHub", lambda token: github)
+    assert audit.main() == 0
+    if scenario == "eligible":
+        assert [call.args[1] for call in github.status.call_args_list] == ["pending", "pending"]
+    else:
+        github.status.assert_not_called()
+        github.pages.assert_not_called()
+        if scenario == "issue":
+            github.request.assert_not_called()
 
 
 @pytest.mark.parametrize("scenario", [
@@ -312,10 +372,12 @@ def test_rejects_untrusted_or_unsafe_dispatch(scenario):
         audit.dispatch_verdict(event, sender_id)
 
 
-def test_workflow_uses_one_status_and_serializes_both_events():
+def test_workflow_uses_one_status_and_serializes_all_events():
     workflow = (ROOT / ".github" / "workflows" / "pii-audit.yml").read_text(encoding="utf-8")
     assert "\n  pattern-scan:\n    name: pattern-scan\n" in workflow
     assert "\n  pii-audit:\n" not in workflow
     assert "\n  repository_dispatch:\n    types: [pii-devin-verdict]\n" in workflow
-    assert "github.event.pull_request.number || github.event.client_payload.pr_number" in workflow
+    assert "\n  issue_comment:\n    types: [created, edited, deleted]\n" in workflow
+    assert "github.event_name == 'issue_comment' && github.event.issue.pull_request" in workflow
+    assert "github.event.pull_request.number || github.event.issue.number || github.event.client_payload.pr_number" in workflow
     assert "cancel-in-progress: false" in workflow

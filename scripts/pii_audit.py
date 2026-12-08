@@ -93,7 +93,8 @@ def iban_with_checksum(candidate):
 
 def placeholder(kind, value):
     if kind == "email" or kind == "customer data" and PATTERNS["email"].fullmatch(value):
-        return value.rsplit("@", 1)[1].lower() in SAFE_DOMAINS
+        local, domain = value.rsplit("@", 1)
+        return local.lower() in {"noreply", "no-reply"} or domain.lower() in SAFE_DOMAINS
     if kind == "phone":
         return bool(re.search(r"55501\d{2}$", digits(value)))
     if kind == "government ID":

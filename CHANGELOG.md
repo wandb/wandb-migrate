@@ -35,6 +35,9 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Fixed
 
+- The PII audit treats exact `noreply` and `no-reply` email local parts as
+  placeholders on any domain, regardless of case.
+
 - Deep table verification accepts matching numeric NaNs, including decoded
   NPZ array cells, while still rejecting changes to other values.
 

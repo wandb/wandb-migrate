@@ -49,6 +49,21 @@ def test_placeholders_and_reviewed_hash(tmp_path):
         audit.load_allowlist(path)
 
 
+@pytest.mark.parametrize("local", ["noreply", "No-Reply"])
+def test_noreply_placeholders_do_not_require_an_allowlisted_domain(local):
+    email = f"{local}@mail.test"
+    commits = [{"sha": HEAD, "commit": {"message": f"Co-authored-by: Example Bot <{email}>"}}]
+    pr = {"title": "", "body": f'{{"customer_email": "{email}"}}'}
+    assert not list(audit.scan_pr(pr, [], commits, set()))
+
+
+@pytest.mark.parametrize("local", ["author", "noreplyx", "123+noreply", "no-reply+tag"])
+def test_other_email_local_parts_are_still_flagged(local):
+    email = f"{local}@mail.test"
+    findings = list(audit.scan(email, "PR body", "", set()))
+    assert [(f.kind, f.mask) for f in findings] == [("email", f"{local[0]}***@mail.test")]
+
+
 def test_phone_accepts_no_space_after_parenthesized_area_code():
     number = "(415)" + "010" + "-1234"
     findings = list(audit.scan(number, "PR body", "", set()))

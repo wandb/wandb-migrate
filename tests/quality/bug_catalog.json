@@ -14,6 +14,14 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-flags-noreply-placeholders",
+   "found": "PR #2 review",
+   "fix": "Accept exact noreply and no-reply local parts without a domain exception",
+   "class": "tolerance-masks-drift",
+   "status": "fixed",
+   "guards": ["tests/quality/test_pii_audit.py::test_noreply_placeholders_do_not_require_an_allowlisted_domain", "tests/quality/test_pii_audit.py::test_other_email_local_parts_are_still_flagged"]
+  },
+  {
    "id": "pii-audit-rejects-metadata-only-changes",
    "found": "PR #2 review",
    "fix": "Accept deleted files and verify identical blob IDs for metadata-only changes",

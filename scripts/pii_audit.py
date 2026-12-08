@@ -19,6 +19,17 @@ SAFE_DOMAINS = {
     "example.com", "example.org", "example.net", "wandb.com", "coreweave.com",
     "noreply.github.com", "users.noreply.github.com",
 }
+CODING_AGENT_EMAILS = {
+    "aider@aider.chat",
+    "amp@ampcode.com",
+    "codex@openai.com",
+    "copilot@github.com",
+    "crush@charm.land",
+    "cursoragent@cursor.com",
+    "openhands@all-hands.dev",
+    "qwen-coder@alibabacloud.com",
+    "vibe@mistral.ai",
+}
 PATTERNS = {
     "email": r"(?<![\w.+-])[\w.+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?![\w-]|\.[\w-])",
     "phone": r"(?<!\d)(?:\+1[ -]?)?(?:\(\d{3}\)[ -]?|\d{3}[ -])\d{3}[ -]\d{4}(?!\d)",
@@ -93,8 +104,9 @@ def iban_with_checksum(candidate):
 
 def placeholder(kind, value):
     if kind == "email" or kind == "customer data" and PATTERNS["email"].fullmatch(value):
+        value = value.lower()
         local, domain = value.rsplit("@", 1)
-        return local.lower() in {"noreply", "no-reply"} or domain.lower() in SAFE_DOMAINS
+        return local in {"noreply", "no-reply"} or domain in SAFE_DOMAINS or value in CODING_AGENT_EMAILS
     if kind == "phone":
         return bool(re.search(r"55501\d{2}$", digits(value)))
     if kind == "government ID":

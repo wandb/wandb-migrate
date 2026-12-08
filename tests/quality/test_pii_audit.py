@@ -64,6 +64,33 @@ def test_other_email_local_parts_are_still_flagged(local):
     assert [(f.kind, f.mask) for f in findings] == [("email", f"{local[0]}***@mail.test")]
 
 
+@pytest.mark.parametrize("email", [
+    "aider@aider.chat",
+    "amp@ampcode.com",
+    "codex@openai.com",
+    "copilot@github.com",
+    "crush@charm.land",
+    "cursoragent@cursor.com",
+    "openhands@all-hands.dev",
+    "qwen-coder@alibabacloud.com",
+    "vibe@mistral.ai",
+])
+def test_known_coding_agent_addresses_are_placeholders(email):
+    message = f"Co-authored-by: Example Bot <{email}>\nCo-authored-by: Example Bot <{email.upper()}>"
+    commits = [{"sha": HEAD, "commit": {"message": message}}]
+    assert not list(audit.scan_pr({"title": "", "body": ""}, [], commits, set()))
+
+
+@pytest.mark.parametrize(("local", "domain"), [
+    ("someone", "cursor.com"),
+    ("cursoragent+tag", "cursor.com"),
+    ("cursoragent", "mail.test"),
+])
+def test_coding_agent_exceptions_require_the_exact_address(local, domain):
+    findings = list(audit.scan(f"{local}@{domain}", "PR body", "", set()))
+    assert [(f.kind, f.mask) for f in findings] == [("email", f"{local[0]}***@{domain}")]
+
+
 def test_phone_accepts_no_space_after_parenthesized_area_code():
     number = "(415)" + "010" + "-1234"
     findings = list(audit.scan(number, "PR body", "", set()))

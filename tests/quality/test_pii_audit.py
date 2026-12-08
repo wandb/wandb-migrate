@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 from unittest.mock import Mock
+from urllib.error import HTTPError
 
 import pytest
 
@@ -524,6 +525,95 @@ def test_comment_scan_only_reuses_a_current_trusted_devin_pass(invalidate):
     pr["comments"] = 0
     assert not audit.audit(github, 1, set(), run_url=run_url, ignore_ineligible=True)
     assert status[HEAD]["state"] == "success"
+
+
+@pytest.mark.parametrize("stage,expected", [
+    ("pr-lookup", "pending"), ("status-lookup", "pending"),
+    ("initial-write", "pending"), ("final-write", "failure"),
+    ("allowlist", "pending"), ("summary-clean", "pending"),
+    ("summary-pattern", "failure"), ("summary-devin", "failure"),
+    ("partial-scan", "failure"), ("revalidation", "failure"),
+    ("status-unavailable", "success"), ("pr-unavailable", "success"),
+    ("stale-verdict-after-pr-error", "success"),
+])
+def test_incomplete_rescan_invalidates_previous_success(tmp_path, monkeypatch, capsys, stage, expected):
+    raw = "synthetic" + "@" + "mail.test"
+    pr = {"head": {"sha": HEAD, "repo": {"full_name": audit.REPO}},
+          "base": {"sha": "b" * 40, "ref": "main"}, "state": "open", "draft": False,
+          "title": "Fixture PR", "body": "", "changed_files": 0, "commits": 0, "comments": 0}
+    gh = Mock()
+    gh.request.return_value = pr
+    gh.pages.return_value = []
+    status = {}
+    error = OSError(raw)
+
+    def publish(head, state, description, run_url):
+        assert head == HEAD
+        assert raw not in description
+        status.update(state=state, description=description, creator={"id": 41898282})
+
+    gh.status.side_effect = publish
+    gh.latest_audit_status.return_value = status
+    _, passed = audit.dispatch_verdict(dispatch(pr), "123")
+    audit.audit(gh, 1, set(), run_url="https://example.org/run", devin=passed)
+    assert status["state"] == "success"
+    gh.status.reset_mock()
+    event_name = "issue_comment"
+    event = {"issue": {"number": 1, "pull_request": {}}}
+    summary = tmp_path / "summary"
+    if stage in {"pr-lookup", "revalidation"}:
+        gh.request.side_effect = [error, pr] if stage == "pr-lookup" else [pr, error]
+    if stage == "pr-unavailable":
+        gh.request.side_effect = error
+    if stage == "stale-verdict-after-pr-error":
+        event_name, event = "repository_dispatch", dispatch(pr)
+        gh.request.side_effect = [error, dict(pr, title="Edited after approval")]
+    if stage in {"status-lookup", "status-unavailable"}:
+        gh.latest_audit_status.side_effect = HTTPError("https://example.org", 503, raw, None, None)
+    if stage == "status-unavailable":
+        gh.status.side_effect = OSError("Unavailable")
+    if stage in {"initial-write", "final-write"}:
+        if stage == "initial-write":
+            event_name, event = "repository_dispatch", dispatch(pr)
+
+        def fail_first_write(*args):
+            if gh.status.call_count == 1:
+                raise error
+            publish(*args)
+
+        gh.status.side_effect = fail_first_write
+    if stage == "allowlist":
+        monkeypatch.setattr(audit, "load_allowlist", Mock(side_effect=error))
+    if stage.startswith("summary-"):
+        summary.mkdir()
+    if stage == "summary-devin":
+        event_name = "repository_dispatch"
+        event = dispatch(pr, [{"type": "name", "location": "PR title", "masked_value": "[withheld]"}])
+    if stage in {"summary-pattern", "partial-scan", "revalidation", "final-write"}:
+        pr["comments"] = 2 if stage == "partial-scan" else 1
+        comments = [{"id": 42, "body": raw}]
+        if stage == "partial-scan":
+            comments.append({"id": 42, "body": "Duplicate comment ID"})
+        gh.pages.side_effect = lambda path, _: comments if path == "issues/1/comments" else []
+    event["repository"] = {"full_name": audit.REPO}
+    event_path = tmp_path / "event"
+    event_path.write_text(json.dumps(event), encoding="utf-8")
+    for key, value in {"GITHUB_TOKEN": "fixture", "GITHUB_EVENT_NAME": event_name, "GITHUB_RUN_ID": "1",
+                       "GITHUB_EVENT_PATH": str(event_path), "GITHUB_STEP_SUMMARY": str(summary),
+                       "PII_DEVIN_SENDER_ID": "123"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr("sys.argv", ["pii_audit.py"])
+    monkeypatch.setattr(audit, "GitHub", lambda token: gh)
+    assert audit.main() == 1
+    if stage in {"pr-unavailable", "stale-verdict-after-pr-error"}:
+        assert gh.request.call_count == 4
+        gh.status.assert_not_called()
+    else:
+        assert gh.status.call_args.args[1] == ("pending" if stage == "status-unavailable" else expected)
+    assert status["state"] == expected
+    output = capsys.readouterr().out
+    assert "PII audit did not complete" in output
+    assert raw not in output
 
 
 @pytest.mark.parametrize("event_name", ["pull_request", "issue_comment", "repository_dispatch"])

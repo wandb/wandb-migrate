@@ -65,6 +65,9 @@ retains up to 100 waiting jobs instead of replacing a waiting job with
 each new arrival. If that queue fills, GitHub cancels new arrivals.
 Comment bursts still use Actions minutes and API quota. Metadata changes
 and status writes are not atomic: a previous success can remain visible
-until the next scan detects a change or finding. Commit statuses also key
+until the next scan detects a change or finding. If an audit cannot
+complete, it attempts to write pending, or failure if it already found
+PII. An earlier status can remain if GitHub won't accept the update or
+the workflow can't verify the current PR head. Commit statuses also key
 on SHA rather than PR number, so PRs sharing a head can share the merge
 status even though they cannot reuse each other's Devin verdict.

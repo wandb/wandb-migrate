@@ -14,6 +14,16 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-incomplete-rescan-preserves-success",
+   "found": "PR #2 review",
+   "fix": "Attempt a non-passing status on incomplete rescans and keep findings detected before the error",
+   "class": "false-success",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_pii_audit.py::test_incomplete_rescan_invalidates_previous_success"
+   ]
+  },
+  {
    "id": "pii-audit-comment-status-and-queue",
    "found": "PR #2 AppSec review",
    "fix": "Reuse a matching Actions-recorded verdict and coalesce comments separately from the serialized writer queue",

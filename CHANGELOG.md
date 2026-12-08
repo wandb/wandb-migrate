@@ -46,6 +46,8 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 - Clean PR comments no longer reset a current Devin pass. A comment with
   PII still fails; removing it restores a matching pass. Comment bursts
   no longer replace queued PR or verdict scans.
+- An incomplete PII rescan now attempts to replace a previous success
+  with pending, or failure if it already found PII.
 
 - The PII audit treats exact `noreply` and `no-reply` email local parts as
   placeholders on any domain, regardless of case. It also accepts documented

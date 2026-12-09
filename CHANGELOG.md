@@ -10,22 +10,12 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ## [Unreleased]
 
-### Added
-
-- Added a GitHub Actions PII check for pull requests. It scans PR text and commit history and reports masked findings with locations and suggested fixes.
-- The PII audit also scans PR conversation comments and reruns when they
-  are created, edited, or deleted.
-
 ### Changed
 
-- The PII audit uses `pull_request` for branches in this repository. It does
-  not publish a status for fork PRs.
-- The PII audit uses the same static-egress runner as CI so the organization
-  IP allowlist does not block authenticated GitHub API requests.
-- The `pii-audit` merge status stays pending after a clean pattern scan until
-  a matching Devin review arrives. New approvals trigger a review, as do
-  pushes when a current approval still exists. GitHub Actions alone publishes
-  the final status.
+- Replaced the GitHub Actions pattern scanner and verdict handoff with
+  Devin-only PII review. Devin reviews eligible same-repository PRs and
+  writes `pii-audit` directly, with masked findings and a session link.
+  PR conversation comments are checked on the next eligible review.
 
 - Added Python 3.14 and 3.15 support (`requires-python = ">=3.11,<3.16"`,
   updated PyPI classifiers, refreshed transitive dependencies in `uv.lock` for
@@ -41,25 +31,6 @@ under **Unreleased** (`scripts/check.sh` enforces it).
   `docs/registry-runbook.md`.
 
 ### Fixed
-
-- The PII audit also checks Git commit author and committer emails, even
-  when neither address appears in the commit message.
-- Outdated Devin verdicts no longer reset the current PII audit status.
-- Clean PR comments no longer reset a current Devin pass. A comment with
-  PII still fails; removing it restores a matching pass. Comment bursts
-  no longer replace queued PR or verdict scans.
-- An incomplete PII rescan now attempts to replace a previous success
-  with pending, or failure if it already found PII.
-- The PII audit no longer flags its own synthetic email template in
-  commit history and logs safe API diagnostics when status operations fail.
-- Devin waits briefly for the first pattern status on an approved PR head
-  instead of dropping the review if Actions has not published it yet.
-- Comment rescans keep the original masked findings for a current Devin
-  failure accessible when the original run wrote its summary.
-
-- The PII audit treats exact `noreply` and `no-reply` email local parts as
-  placeholders on any domain, regardless of case. It also accepts documented
-  coding-agent commit addresses by exact address, without exempting their domains.
 
 - Deep table verification accepts matching numeric NaNs, including decoded
   NPZ array cells, while still rejecting changes to other values.

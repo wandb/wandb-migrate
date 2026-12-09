@@ -37,21 +37,7 @@ source of truth for the current counts; this page doesn't copy them.
 
 | Bug | Found | Fix | Class |
 |---|---|---|---|
-| `pii-audit-runner-ip-denied` | PR #6 live probe | Route authenticated audit requests through the shared static-egress CI runner | server-semantics |
-| `pii-audit-rescan-hides-devin-findings` | PR #2 review | Keep the original masked Devin failure linked across comment rescans | silent-loss |
-| `pii-audit-review-starts-before-pattern-status` | PR #2 review | Poll for the triggering head's status within a bounded wait while rechecking eligibility and approval | server-semantics |
-| `pii-audit-flags-historical-template` | PR #6 live probe | Reword the live fixture and allowlist the exact benign pattern match in commit history | tolerance-masks-drift |
-| `pii-audit-incomplete-rescan-preserves-success` | PR #2 review | Clear success on incomplete scans, preferring failure when findings are known | false-success |
-| `pii-audit-comment-status-and-queue` | PR #2 AppSec review | Reuse only a matching Actions-recorded verdict, coalesce comments separately, and serialize status writers in a non-replacing job queue | server-semantics |
-| `pii-audit-public-repo-trigger` | PR #2 AppSec review | Use the supported PR trigger and reject fork status writes across all audit events | server-semantics |
-| `pii-audit-stale-verdict-resets-status` | PR #2 review | Ignore verdicts for an outdated head or snapshot before writing any status | server-semantics |
-| `pii-audit-misses-commit-metadata-email` | PR #2 review | Scan Git author and committer emails with existing exceptions and masked field locations | silent-loss |
-| `pii-audit-misses-conversation-comments` | PR #2 review | Scan all PR conversation comments and withhold success when pagination is incomplete | silent-loss |
-| `pii-audit-flags-noreply-placeholders` | PR #2 review | Accept exact `noreply` and `no-reply` local parts and documented coding-agent addresses without new domain exceptions | tolerance-masks-drift |
-| `pii-audit-rejects-metadata-only-changes` | PR #2 review | Accept deleted files and verify identical blob IDs for metadata-only changes | tolerance-masks-drift |
-| `pii-audit-misses-parenthesized-phones` | PR #2 review | Recognize parenthesized area codes without a following space | silent-loss |
-| `pii-audit-misses-labelled-birth-dates` | PR #2 review | Recognize slash dates and ISO dates under standard birth date labels | silent-loss |
-| `pii-audit-misses-intermediate-commit-content` | PR #2 review | Scan the complete added-line diff of each PR commit | silent-loss |
+| `pii-audit-stale-verdict-resets-status` | PR #2 review | Devin must recheck the head SHA, title, and body before publishing its masked status | server-semantics |
 | `stale-run-verification-contract` | #77 review: reports from before source-date checking still authorized pruning and partition skips | this change; bind the verification contract revision into the shared proof | false-success |
 | `matching-array-nans-fail-deep-verification` | PR #80 review: identical decoded NaNs compared unequal | Compare corresponding numeric NaNs as equal; retain real differences | tolerance-masks-drift |
 | `serialized-npz-cells-import-as-nulls` | PR #80 review: array values became JSON nulls | Restore NPZ values; compare decoded cells in deep verification and the independent oracle | silent-loss |

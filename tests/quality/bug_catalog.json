@@ -14,6 +14,16 @@
  },
  "bugs": [
   {
+   "id": "platform-limitations-exit-code-docs",
+   "found": "The command reference documented platform-only audit blockers as exit 1, although the CLI returned exit 3",
+   "fix": "this change",
+   "class": "docs-drift",
+   "status": "fixed",
+   "guards": [
+    "tests/quality/test_docs_drift.py::test_audit_reference_matches_exit_codes"
+   ]
+  },
+  {
    "id": "stale-run-verification-contract",
    "found": "PR #77 review: pre-provenance success reports authorized payload pruning and partition skips without the new check",
    "fix": "this change",

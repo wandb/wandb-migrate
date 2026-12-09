@@ -80,7 +80,7 @@ EOF
 uv run wandb-migrate migrate-batch pairs.txt
 ```
 
-Every row is validated before anything migrates, and each pair gets its own bundle under `.wandb-migrate/bundles/`. A batch report (default `pairs.txt.report.json`, next to the pairs file) records each pair's outcome: a failing project never stops the batch, and re-running the same command skips pairs already recorded `imported` or `ok` and retries only the failures. Pass `--verify` (or run `verify-batch` afterwards) to audit each pair. See [docs/commands.md](docs/commands.md#one-step-migration) for both commands' full contracts.
+Every row is validated before anything migrates, and each pair gets its own bundle under `.wandb-migrate/bundles/`. A batch report (default `pairs.txt.report.json`, next to the pairs file) records each pair's outcome. A failing project never stops the batch. Re-running the same command skips pairs recorded as `imported`, `ok`, or `complete_with_limitations`. Pass `--verify` (or run `verify-batch` afterwards) to audit each pair. See [docs/commands.md](docs/commands.md#one-step-migration) for both commands' full contracts.
 
 ## The same clone, step by step
 
@@ -119,7 +119,7 @@ uv run wandb-migrate verify-sweeps    "$BUNDLE"
 uv run wandb-migrate audit "$BUNDLE"   # exits 0 only when every report proves parity
 ```
 
-`audit` exits `0` only when every present verifier report proves parity; otherwise it writes the unresolved blocker categories, classified as `pipeline_actionable` or `server_enforced`, and exits `1`.
+`audit` classifies blockers as `pipeline_actionable` or `server_enforced`. See the [audit exit codes](docs/commands.md#audit-exit-codes).
 
 ## Command overview
 
@@ -177,11 +177,11 @@ The assistant reads the contract and produces the exact command sequence, includ
 
 ## FAQ
 
-### Why did my `crashed` runs land as `finished` or `failed`? Why does `audit` (or `migrate`) exit 1 even though everything migrated?
+### Why did my `crashed` runs land as `finished` or `failed`?
 
 The `crashed` run state is server-derived in W&B — the server sets it when a run stops heartbeating — and no client-facing API under customer credentials can set it on a run. The SDK's exit-code path on `run.finish()` maps only to `finished`, `failed`, or `killed`. So a source run that ended `crashed` migrates with **all of its data intact** (history, media, logs, artifacts, lineage), but its terminal state on the target reads `finished` or `failed`.
 
-The pipeline is explicit about this at every stage: `export-runs` and `import-runs` print a note listing the affected run ids, `verify-runs` reports them under `unsupported_state_run_ids` without failing those runs, and `audit` records the state divergence as a `server_enforced` blocker — a documented platform limitation, not a migration failure. Because exact parity is genuinely not met, `audit`, `verify-project`, and `migrate --verify` still exit 1; when that state divergence is the *only* thing left, the final message says so ("migration complete: ... only server-enforced platform limitations remain"). There is no repair command to run — do not reach for `--replace-existing-runs` or `repair-run-states`, neither can produce a `crashed` state. (`killed` runs are different: those replay correctly, automatically.) See [docs/limitations.md](docs/limitations.md).
+`export-runs` and `import-runs` list affected run IDs, `verify-runs` reports them under `unsupported_state_run_ids`, and `audit` records the state difference as `server_enforced`. When only server-enforced limitations remain, `audit`, `verify-project`, and `migrate --verify` return exit code `3`. To find out which limitations can be repaired, see [Limitations](docs/limitations.md).
 
 ### Verification flagged runs right after import — is my data missing?
 

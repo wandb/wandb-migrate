@@ -1573,3 +1573,27 @@ def test_import_runs_forwards_target_and_run_id_to_the_importer(tmp_path, monkey
     assert seen["target"].path == "e/p"
     assert seen["run_ids"] == ("r1", "r2")
     assert seen["apply"] is False
+
+
+def test_cli_sets_default_wandb_application_and_preserves_override(
+    tmp_path, monkeypatch
+) -> None:
+    import os
+
+    from wandb_migrate.cli import main
+    from wandb_migrate.sdk_settings import WANDB_APPLICATION, WANDB_APPLICATION_ENV_VAR
+
+    monkeypatch.delenv(WANDB_APPLICATION_ENV_VAR, raising=False)
+    out = tmp_path / "spec1.json"
+    assert main(["plan", "s/p", "t/p", "--out", str(out)]) == 0
+    assert os.environ[WANDB_APPLICATION_ENV_VAR] == WANDB_APPLICATION
+
+    monkeypatch.setenv(WANDB_APPLICATION_ENV_VAR, "   ")
+    out2 = tmp_path / "spec2.json"
+    assert main(["plan", "s/p", "t/p", "--out", str(out2)]) == 0
+    assert os.environ[WANDB_APPLICATION_ENV_VAR] == WANDB_APPLICATION
+
+    monkeypatch.setenv(WANDB_APPLICATION_ENV_VAR, "custom-wrapper")
+    out3 = tmp_path / "spec3.json"
+    assert main(["plan", "s/p", "t/p", "--out", str(out3)]) == 0
+    assert os.environ[WANDB_APPLICATION_ENV_VAR] == "custom-wrapper"

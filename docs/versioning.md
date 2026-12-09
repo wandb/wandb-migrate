@@ -4,7 +4,7 @@
 
 ```bash
 uv run wandb-migrate --version
-# wandb-migrate 0.2.0 (wandb 0.31.1, python 3.13)
+# wandb-migrate 0.2.0 (wandb 0.31.3, python 3.13)
 ```
 
 Quote this line in every bug report. Every bundle also records the release

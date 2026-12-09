@@ -74,6 +74,7 @@ from wandb_migrate.runs import (
     RunStateRepairer,
     prune_run_payloads,
 )
+from wandb_migrate.sdk_settings import apply_default_wandb_application
 from wandb_migrate.settle import VERIFY_SETTLE_ENV_VAR
 from wandb_migrate.source_reads import (
     DEFAULT_EXPORT_RETRY_SECONDS,
@@ -109,6 +110,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if env_error:
         emit(env_error)
         return 2
+
+    apply_default_wandb_application()
 
     # A standalone partition pass (export-runs / import-runs / verify-runs /
     # prune-runs --run-ids-file partition_007.txt) tags every line it emits

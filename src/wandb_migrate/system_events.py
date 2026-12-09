@@ -25,6 +25,7 @@ from wandb_migrate.models import ProjectRef
 from wandb_migrate.paths import safe_join
 from wandb_migrate.pressure import parse_retry_after
 from wandb_migrate.progress import emit
+from wandb_migrate.sdk_settings import application_headers, sdk_settings
 from wandb_migrate.source_reads import export_retry_delays, retry_wait
 
 # SDK exit codes that make the server derive each replayable terminal state.
@@ -313,7 +314,13 @@ def post_filestream(url: str, api_key: str, payload: dict[str, Any], *, timeout:
     delays = iter(export_retry_delays(budget))
     attempt_timeout = timeout
     while True:
-        resp = requests.post(url, json=payload, auth=("api", api_key), timeout=attempt_timeout)
+        resp = requests.post(
+            url,
+            json=payload,
+            auth=("api", api_key),
+            headers=application_headers(),
+            timeout=attempt_timeout,
+        )
         if resp.status_code not in FILESTREAM_REJECTED_STATUSES:
             resp.raise_for_status()
             return
@@ -429,8 +436,8 @@ def create_destination_run(
         "project": dest.project,
         # console="off" keeps this process's own output out of the destination
         # run's console logs, which must contain only replayed lines.
-        "settings": wandb.Settings(
-            x_disable_stats=True, silent=True, init_timeout=300, console="off"
+        "settings": sdk_settings(
+            wandb, silent=True, init_timeout=300, console="off"
         ),
         "reinit": "create_new",
     }
@@ -480,7 +487,7 @@ class SystemEventsReplayer:
             init_kwargs: dict[str, Any] = {
                 "entity": dest.entity,
                 "project": dest.project,
-                "settings": wandb.Settings(x_disable_stats=True, silent=True),
+                "settings": sdk_settings(wandb, silent=True),
             }
             if resolved_run_id:
                 init_kwargs["id"] = resolved_run_id

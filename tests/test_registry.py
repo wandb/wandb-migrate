@@ -240,3 +240,19 @@ def test_mutation_detection_skips_comments_and_fragments() -> None:
     assert _is_mutation("fragment F on X { id }\nmutation M { a { ...F } }")
     assert not _is_mutation("query { viewer { mutationCount } }")
     assert not _is_mutation("{ viewer { id } }")
+
+
+def test_registry_gql_sends_application_header(monkeypatch) -> None:
+    from wandb_migrate import registry
+
+    monkeypatch.setenv("WANDB_BASE_URL", "https://x")
+    monkeypatch.setenv("WANDB_API_KEY", "k")
+    seen: list[dict] = []
+
+    def post(url, **kwargs):
+        seen.append(kwargs)
+        return _Resp(200)
+
+    monkeypatch.setattr(registry.requests, "post", post)
+    assert registry._gql("query { viewer { id } }") == {"ok": True}
+    assert seen[0]["headers"] == {"X-Wandb-Application": "wandb-migrate"}

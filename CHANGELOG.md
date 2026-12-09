@@ -12,6 +12,11 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Changed
 
+- Upgraded pinned `wandb` SDK dependency to `wandb[media]==0.31.3` and
+  configured every SDK session (`x_application="wandb-migrate"` via a shared
+  `sdk_settings` helper and `WANDB__APPLICATION=wandb-migrate` in CLI startup)
+  as well as direct filestream and registry GraphQL requests to send the
+  `X-Wandb-Application: wandb-migrate` header.
 - Added Python 3.14 and 3.15 support (`requires-python = ">=3.11,<3.16"`,
   updated PyPI classifiers, refreshed transitive dependencies in `uv.lock` for
   `cp314`/`cp315` wheels while keeping `wandb[media]==0.31.1` and

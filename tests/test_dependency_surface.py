@@ -87,3 +87,20 @@ def test_wandb_still_parses_the_http_timeout_env_var_as_an_int(monkeypatch) -> N
         # Must survive the SDK's own accessor, not just int() in the abstract.
         assert int(published) >= 1
         assert wandb.env.get_http_timeout() == int(published)
+
+
+def test_wandb_settings_supports_x_application() -> None:
+    from wandb_migrate.sdk_settings import (
+        WANDB_APPLICATION,
+        WANDB_APPLICATION_ENV_VAR,
+        sdk_settings,
+    )
+
+    settings = sdk_settings(wandb, silent=True)
+    assert settings.x_application == WANDB_APPLICATION
+    assert settings.to_proto().x_application.value == WANDB_APPLICATION
+    assert settings.x_disable_stats is True
+
+    env_settings = wandb.Settings()
+    env_settings.update_from_env_vars({WANDB_APPLICATION_ENV_VAR: WANDB_APPLICATION})
+    assert env_settings.x_application == WANDB_APPLICATION

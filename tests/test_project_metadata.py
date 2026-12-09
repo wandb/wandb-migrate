@@ -207,25 +207,57 @@ def test_every_sdk_settings_disables_stats_capture() -> None:
     # Every wandb.Settings(...) the tool constructs belongs to a replay or
     # repair process, never a real experiment: system-metrics capture on any
     # of them records the migration host's CPU/memory into the target run
-    # and fails verification on system events (found by a customer after
-    # 17-minute artifact uploads wrote ~150 junk rows per run).
-    import re
-    from pathlib import Path
+    # and fails verification on system events, and omitting x_application
+    # makes the SDK default to "wandb-init" instead of "wandb-migrate".
+    # All Settings construction must therefore go through sdk_settings().
+    import ast
+    from types import SimpleNamespace
 
-    offenders = []
-    for path in sorted(Path("src/wandb_migrate").glob("*.py")):
-        text = path.read_text()
-        for match in re.finditer(r"wandb\.Settings\((?:[^()]|\([^()]*\))*\)", text, re.S):
-            blob = match.group(0)
-            if blob.startswith("wandb.Settings(**"):
-                # kwargs-dict construction: the dict literal carries the flag
-                # (asserted by the import-runs tests), not the call site.
-                continue
-            if "..." in blob:
-                continue  # docstring example, not a call
-            if "x_disable_stats" not in blob:
-                line = text.count("\n", 0, match.start()) + 1
-                offenders.append(f"{path}:{line}")
-    assert not offenders, (
-        "wandb.Settings(...) without x_disable_stats=True:\n" + "\n".join(offenders)
+    from wandb_migrate.sdk_settings import (
+        WANDB_APPLICATION,
+        WANDB_APPLICATION_ENV_VAR,
+        WANDB_APPLICATION_HEADER,
+        application_headers,
+        apply_default_wandb_application,
+        sdk_settings,
     )
+
+    offenders: list[str] = []
+    for path in sorted((PROJECT_ROOT / "src" / "wandb_migrate").glob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and (
+                    (isinstance(node.func, ast.Attribute) and node.func.attr == "Settings")
+                    or (isinstance(node.func, ast.Name) and node.func.id == "Settings")
+                )
+                and path.name != "sdk_settings.py"
+            ):
+                offenders.append(f"{path.relative_to(PROJECT_ROOT)}:{node.lineno}")
+    assert not offenders, (
+        "direct wandb.Settings(...) outside sdk_settings():\n" + "\n".join(offenders)
+    )
+
+    captured: dict[str, object] = {}
+
+    class FakeSettings:
+        def __init__(self, **kwargs) -> None:
+            captured.update(kwargs)
+
+    sdk_settings(
+        SimpleNamespace(Settings=FakeSettings),
+        silent=True,
+        x_disable_stats=False,
+        x_application="other",
+    )
+    assert captured["silent"] is True
+    assert captured["x_disable_stats"] is True
+    assert captured["x_application"] == WANDB_APPLICATION
+
+    headers = application_headers()
+    assert headers == {WANDB_APPLICATION_HEADER: WANDB_APPLICATION}
+    headers["X-Other"] = "mutated"
+    assert application_headers() == {WANDB_APPLICATION_HEADER: WANDB_APPLICATION}
+    assert WANDB_APPLICATION_ENV_VAR == "WANDB__APPLICATION"
+    assert callable(apply_default_wandb_application)

@@ -1169,7 +1169,13 @@ def test_artifact_import_never_adopts_existing_target_version_with_other_content
         "_reconcile_imported_artifact_metadata",
         lambda target_ref, metadata: reconciled.append(target_ref),
     )
-    monkeypatch.setattr(wandb, "init", lambda **_k: Run())
+    init_settings: list[Any] = []
+
+    def fake_init(**kwargs):
+        init_settings.append(kwargs["settings"])
+        return Run()
+
+    monkeypatch.setattr(wandb, "init", fake_init)
 
     target_ref, status = _import_artifact(
         bundle,
@@ -1181,6 +1187,8 @@ def test_artifact_import_never_adopts_existing_target_version_with_other_content
     assert len(logged) == 1
     assert (target_ref, status) == ("target/project/dataset:v1", "imported")
     assert reconciled == ["target/project/dataset:v1"]  # never the foreign v0
+    assert init_settings[0].x_application == "wandb-migrate"
+    assert init_settings[0].x_disable_stats is True
 
 
 def test_replace_target_sequence_requires_first_bundle_version(tmp_path) -> None:
@@ -2603,9 +2611,11 @@ def test_artifact_lineage_importer_replays_onto_repair_id(monkeypatch, tmp_path)
 def test_apply_artifact_lineage_maps_deleted_id_error(monkeypatch, tmp_path) -> None:
     # Replaying lineage onto a tombstoned id must fail fast with the repair
     # instruction, not silently retry the backend 409 until init_timeout.
+    captured: dict[str, Any] = {}
+
     class FakeSettings:
         def __init__(self, **kwargs) -> None:
-            pass
+            captured.update(kwargs)
 
     def failing_init(**kwargs):
         raise RuntimeError(
@@ -2626,6 +2636,8 @@ def test_apply_artifact_lineage_maps_deleted_id_error(monkeypatch, tmp_path) -> 
             [],
             [],
         )
+    assert captured["x_disable_stats"] is True
+    assert captured["x_application"] == "wandb-migrate"
 
 
 def _spec() -> CloneSpec:

@@ -22,6 +22,7 @@
     "src/wandb_migrate/reports.py": 89.0,
     "src/wandb_migrate/runs.py": 87.0,
     "src/wandb_migrate/sdk_logs.py": 100.0,
+    "src/wandb_migrate/sdk_settings.py": 100.0,
     "src/wandb_migrate/settle.py": 100.0,
     "src/wandb_migrate/sizing.py": 92.0,
     "src/wandb_migrate/source_reads.py": 100.0,

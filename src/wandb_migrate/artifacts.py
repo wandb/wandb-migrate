@@ -31,6 +31,7 @@ from wandb_migrate.paths import (
 )
 from wandb_migrate.progress import Stopwatch, emit, format_progress
 from wandb_migrate.pressure import http_status_from_exception, server_pressure_from_exception
+from wandb_migrate.sdk_settings import sdk_settings
 from wandb_migrate.settle import SETTLE_DELAY_SECONDS, verify_settle_attempts
 from wandb_migrate.models import (
     SCHEMA_VERSION,
@@ -977,7 +978,8 @@ def _apply_artifact_lineage(
             id=run_id,
             resume="allow",
             reinit="create_new",
-            settings=wandb.Settings(
+            settings=sdk_settings(
+                wandb,
                 # Stats and console capture off: this process resumes an
                 # already-imported run only to write artifacts or a terminal
                 # state, and a multi-minute upload would otherwise record
@@ -985,7 +987,6 @@ def _apply_artifact_lineage(
                 # metrics and fail verify on system events.
                 silent=True,
                 init_timeout=300,
-                x_disable_stats=True,
                 console="off",
             ),
         )
@@ -1410,7 +1411,8 @@ def _import_artifact(
         job_type=import_run.get("job_type"),
         resume="allow",
         reinit="create_new",
-        settings=wandb.Settings(
+        settings=sdk_settings(
+                wandb,
                 # Stats and console capture off: this process resumes an
                 # already-imported run only to write artifacts or a terminal
                 # state, and a multi-minute upload would otherwise record
@@ -1418,7 +1420,6 @@ def _import_artifact(
                 # metrics and fail verify on system events.
                 silent=True,
                 init_timeout=300,
-                x_disable_stats=True,
                 console="off",
             ),
     )

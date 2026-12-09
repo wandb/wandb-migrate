@@ -68,15 +68,38 @@ or snapshot in this session.
 
 Use the Devin GitHub App installation identity for
 `POST /repos/wandb/wandb-migrate/statuses/{sha}`, on the recorded SHA only.
-For every write set `context` to `pii-audit` and `target_url` to this
-session's URL. Publish `success` only for a complete clean review or
-`failure` for a finding. Use a generic description for pending or
-success. For failure, put only masked findings in the status description:
-use a category and a safe mask such as `s***@mail.test` or `****1234`, or
-use `[withheld]` when any part of a mask would identify someone. Omit extra
-findings rather than truncating a mask; keep the entire description at or
-below 140 characters. Never put raw text, identifying paths, or sensitive
-locations in a description or URL. Do not echo the request or response.
+For every write set `context` to `pii-audit`. Pending and success link to
+the Devin session via `target_url` and use a generic description. Publish
+`success` only for a complete clean review, or `failure` for a finding.
+
+For failure, include the category, safe mask, and location for each
+finding in the description. Use a mask such as `s***@mail.test` or
+`****1234`, or `[withheld]` when any part of a mask would identify someone.
+Use these location labels and corresponding links:
+
+| Location label | GitHub link |
+| --- | --- |
+| `title` or `body` | The PR URL |
+| `path:line` | `https://github.com/wandb/wandb-migrate/blob/<reviewed-sha>/<path>#L<line>` with the line number in the reviewed file, not the patch. For a line only present in an earlier commit, use that commit's SHA and line number in that version. |
+| `commit <short-sha> message`, `commit <short-sha> author email`, or `commit <short-sha> committer email` | The commit URL |
+| `comment` | The PR conversation comment's `html_url` |
+
+For a file finding without a line number, use the safe path and its
+versioned file URL without a line anchor. If a path or precise location
+would expose PII, use a safe label such as `file [location withheld]`
+and the PR URL instead. Never include raw PII or query strings in
+links; URL encoding does not make an identifying path safe.
+
+Set the failure `target_url` to the first finding's GitHub location,
+using the safe fallback above when needed. Keep the description at or
+below 140 characters: fit as many complete findings as possible,
+reserving room for `+N more` when findings are omitted. Never truncate a
+mask or path to make it fit; use a shorter safe location label if the
+first finding cannot fit. For example:
+`PII detected: email s***@mail.test in title; phone ***-***-1234 in src/foo.py:12`.
+Do not echo the request or response. The final session report lists every
+finding with its mask and safe location, including those omitted from the
+status description.
 
 Only write this commit status. Never comment, create or edit a review, edit
 the PR, commit, or push.

@@ -14,6 +14,14 @@
  },
  "bugs": [
   {
+   "id": "pii-audit-stale-verdict-resets-status",
+   "found": "PR #2 review",
+   "fix": "Recheck the head SHA, title, and body before publishing a Devin status",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": ["tests/quality/test_pii_audit_skill.py::test_devin_audit_skill_checks_the_snapshot_and_writes_the_status"]
+  },
+  {
    "id": "stale-run-verification-contract",
    "found": "PR #77 review: pre-provenance success reports authorized payload pruning and partition skips without the new check",
    "fix": "this change",

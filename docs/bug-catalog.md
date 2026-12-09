@@ -37,6 +37,7 @@ source of truth for the current counts; this page doesn't copy them.
 
 | Bug | Found | Fix | Class |
 |---|---|---|---|
+| `pii-audit-stale-verdict-resets-status` | PR #2 review | Devin must recheck the head SHA, title, and body before publishing its masked status | server-semantics |
 | `stale-run-verification-contract` | #77 review: reports from before source-date checking still authorized pruning and partition skips | this change; bind the verification contract revision into the shared proof | false-success |
 | `matching-array-nans-fail-deep-verification` | PR #80 review: identical decoded NaNs compared unequal | Compare corresponding numeric NaNs as equal; retain real differences | tolerance-masks-drift |
 | `serialized-npz-cells-import-as-nulls` | PR #80 review: array values became JSON nulls | Restore NPZ values; compare decoded cells in deep verification and the independent oracle | silent-loss |

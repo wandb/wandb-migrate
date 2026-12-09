@@ -12,6 +12,12 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Changed
 
+- Replaced the GitHub Actions pattern scanner and verdict handoff with
+  Devin-only PII review. Devin reviews eligible same-repository PRs and
+  writes `pii-audit` directly. Failures show masked findings and safe
+  locations, and link to the first finding in GitHub.
+  PR conversation comments are checked on the next eligible review.
+
 - Upgraded pinned `wandb` SDK dependency to `wandb[media]==0.31.3` and
   configured every SDK session (`x_application="wandb-migrate"` via a shared
   `sdk_settings` helper and `WANDB__APPLICATION=wandb-migrate` in CLI startup)

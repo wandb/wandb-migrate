@@ -34,7 +34,10 @@ status contains only masked findings and links to the Devin session.
 - There is no independent scanner. If Devin stalls before posting, a new
   SHA has no required status and cannot merge once enforcement is active.
   If it stalls after posting pending, the required check remains pending.
-- Title/body edits can leave the SHA unchanged. A previous success may
-  remain until the new session posts pending, or longer if it never starts.
-  GitHub does not make the snapshot check and status write atomic. Statuses
+- Editing a title or body does not change the head SHA. An earlier success
+  remains valid until the edit-triggered Devin session posts pending. That
+  can take a few minutes, or the success can persist if the session never
+  starts. We accept this merge window because the audit targets accidental
+  PII disclosures by internal engineers, not deliberate bypasses.
+- GitHub does not make the snapshot check and status write atomic. Statuses
   are keyed by SHA, so two PRs sharing a head can share a status.

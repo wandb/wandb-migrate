@@ -14,7 +14,8 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 - Replaced the GitHub Actions pattern scanner and verdict handoff with
   Devin-only PII review. Devin reviews eligible same-repository PRs and
-  writes `pii-audit` directly, with masked findings and a session link.
+  writes `pii-audit` directly. Failures show masked findings and safe
+  locations, and link to the first finding in GitHub.
   PR conversation comments are checked on the next eligible review.
 
 - Added Python 3.14 and 3.15 support (`requires-python = ">=3.11,<3.16"`,

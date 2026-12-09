@@ -3,7 +3,9 @@
 Devin alone publishes the `pii-audit` commit status. It sets pending at the
 start of the review, then posts success or failure on the reviewed head.
 Before publishing a verdict, it rechecks the head, title, and body. The
-status contains only masked findings and links to the Devin session.
+failure status shows masked findings with safe locations and links to the
+first finding in GitHub. If a precise location would expose PII, it links
+to the PR instead. Pending and success link to the Devin session.
 
 1. Confirm AppSec and AI-intake approval for processing PR content and
    verify the approved private processing path. Confirm the
@@ -17,10 +19,11 @@ status contains only masked findings and links to the Devin session.
    `main`. Human approval is not a trigger or prerequisite for this scan.
 3. Keep the check optional while testing a same-repo synthetic PR. Verify
    that Devin writes pending and then success on a clean head, fails an
-   edit containing a synthetic finding with only a mask in the status,
-   returns to success when it is removed, and audits a push on the new
-   SHA. Confirm an older session cannot publish after the title, body, or
-   head changes. Verify via the commit statuses API, not a green job.
+   edit containing a synthetic finding with a mask, safe location, and
+   working GitHub link, returns to success when it is removed, and audits
+   a push on the new SHA. Confirm an older session cannot publish after the
+   title, body, or head changes. Verify via the commit statuses API, not a
+   green job.
 4. After the live tests pass, require `pii-audit` from Devin integration
    ID `811515` on `main`. Keep existing approval and CI requirements.
    Do not require the separate `Devin Review` check in place of the audit.

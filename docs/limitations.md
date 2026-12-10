@@ -111,7 +111,7 @@ These surfaces migrate, but with a defined transformation you should know about.
 
 ## Environment constraints
 
-- **Dependency pins.** `pyproject.toml` pins `wandb[media]==0.31.1` and `wandb-workspaces==0.4.13` to the tested releases; `uv sync` installs them automatically into the repo environment.
+- **Dependency pins.** `pyproject.toml` pins `wandb[media]==0.31.3` and `wandb-workspaces==0.4.13` to the tested releases; `uv sync` installs them automatically into the repo environment.
 - **Bundles must live on a local filesystem.** Bundle files are protected by advisory `flock` locks, which are unreliable on NFS and other network filesystems. Keep the bundle directory on local disk, especially when running partitioned passes concurrently — see [partitioned-migration.md](partitioned-migration.md).
 - **Throughput is bounded by W&B rate limits**, not by local CPU or bandwidth. Plan migration time accordingly, and when running partitions concurrently start with 2–4 parallel partitions rather than scaling wide.
 

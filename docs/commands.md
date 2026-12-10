@@ -22,7 +22,7 @@ export-runs -> export-artifacts -> export-reports -> export-sweeps
 
 
 **Version.** `wandb-migrate --version` prints the release, the pinned W&B SDK
-and the Python version, for example `wandb-migrate 0.2.0 (wandb 0.31.1, python
+and the Python version, for example `wandb-migrate 0.2.0 (wandb 0.31.3, python
 3.13)`. See [versioning.md](versioning.md) for releases and rollback.
 
 ## Conventions

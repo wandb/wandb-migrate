@@ -40,6 +40,7 @@ import requests
 
 from .ledger import JsonlLedger
 from .pressure import RETRYABLE_HTTP_STATUSES, parse_retry_after
+from .sdk_settings import application_headers
 from .source_reads import export_retry_delays, export_retry_seconds, retry_wait
 from .models import LedgerEvent, LedgerStatus, ProductArea
 
@@ -198,6 +199,7 @@ def _gql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
                 f"{base}/graphql",
                 json={"query": query, "variables": variables or {}},
                 auth=("api", os.environ["WANDB_API_KEY"]),
+                headers=application_headers(),
                 # Under the 55s a W&B backend allows one request, and never
                 # past the retry deadline.
                 timeout=max(1.0, min(_GQL_TIMEOUT_SECONDS, remaining)),

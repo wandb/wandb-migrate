@@ -231,6 +231,12 @@ def test_replayer_replay_live(upload: MagicMock, verify: MagicMock, wandb_mod: M
     )
 
     wandb_mod.init.assert_called_once()
+    wandb_mod.Settings.assert_called_once_with(
+        silent=True,
+        console="off",
+        x_disable_stats=True,
+        x_application="wandb-migrate",
+    )
     upload.assert_called_once()
     assert upload.call_args.kwargs["post_finish"] is False
     wandb_mod.finish.assert_called_once()

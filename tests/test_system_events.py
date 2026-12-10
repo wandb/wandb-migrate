@@ -137,6 +137,31 @@ def test_replayer_replay_post_finish(
 
 
 @patch("wandb_migrate.system_events.wandb")
+def test_create_destination_run_uses_migration_sdk_settings(wandb_mod: MagicMock) -> None:
+    from wandb_migrate.system_events import create_destination_run
+
+    fake_run = MagicMock()
+    fake_run.id = "created-run"
+    wandb_mod.init.return_value = fake_run
+
+    run_id = create_destination_run(
+        ProjectRef(entity="entity", project="project"),
+        run_id="r1",
+        run_name="replay-test",
+    )
+
+    assert run_id == "created-run"
+    wandb_mod.Settings.assert_called_once_with(
+        silent=True,
+        init_timeout=300,
+        console="off",
+        x_disable_stats=True,
+        x_application="wandb-migrate",
+    )
+    fake_run.finish.assert_called_once_with()
+
+
+@patch("wandb_migrate.system_events.wandb")
 @patch("wandb_migrate.system_events.verify_destination_count", return_value=1)
 @patch("wandb_migrate.system_events.upload_event_lines", return_value=1)
 def test_replayer_replay_live(upload: MagicMock, verify: MagicMock, wandb_mod: MagicMock) -> None:
@@ -153,6 +178,11 @@ def test_replayer_replay_live(upload: MagicMock, verify: MagicMock, wandb_mod: M
     )
 
     wandb_mod.init.assert_called_once()
+    wandb_mod.Settings.assert_called_once_with(
+        silent=True,
+        x_disable_stats=True,
+        x_application="wandb-migrate",
+    )
     upload.assert_called_once()
     assert upload.call_args.kwargs["post_finish"] is False
     wandb_mod.finish.assert_called_once()
@@ -445,6 +475,9 @@ def test_filestream_push_retries_rejected_429_then_succeeds(monkeypatch) -> None
     # Same chunk, same offset on every attempt: a 429 is a rejection, so the
     # resend cannot duplicate lines.
     assert all(c["json"] == calls[0]["json"] for c in calls)
+    assert all(
+        c["headers"] == {"X-Wandb-Application": "wandb-migrate"} for c in calls
+    )
     assert calls[0]["json"]["files"]["wandb-events.jsonl"]["offset"] == 7
     assert len(sleeps) == 2 and all(s > 0 for s in sleeps)
 
@@ -500,6 +533,9 @@ def test_console_log_push_retries_rejected_429(monkeypatch) -> None:
     )
     filestream_push_logs("https://api.wandb.ai", "key", "e", "p", "r", ["x"], 3)
     assert len(calls) == 2
+    assert all(
+        c["headers"] == {"X-Wandb-Application": "wandb-migrate"} for c in calls
+    )
     assert calls[1]["json"]["files"]["output.log"]["offset"] == 3
     assert len(sleeps) == 1
 

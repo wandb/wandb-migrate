@@ -18,7 +18,7 @@ dependencies = [
     # W&B Models SDK; the media extra backs run-history media rebuild
     # (images, tables, plotly, bokeh, audio, video, molecules).
     # Pinned to the tested release; upgrade in a PR verified against the live suite.
-    "wandb[media]==0.31.1",
+    "wandb[media]==0.31.3",
     # Typed report models used by report import and verification.
     # Pinned to the tested release; upgrade in a PR verified against the live suite.
     "wandb-workspaces==0.4.13",

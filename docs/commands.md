@@ -1169,7 +1169,12 @@ Verifies target run-surface parity against the bundle: run metadata, config,
 history rows including the step axis, summary, and media values compared on
 stable content fields (type, digests for byte-identical files, captions,
 counts, dimensions, canonical table shape, inline payloads) while ignoring
-per-upload volatility such as paths and re-serialized digests. Read-only.
+per-upload volatility such as paths and re-serialized digests. History values
+compare canonically: Arrow-union cells the server returns for mixed-type
+columns decode to their member value, `NaN`/`Infinity`/`-Infinity` token
+spellings match real non-finite floats, and numbers compare at 15 significant
+digits with integral floats matching ints (so `4863104.0` equals `4863104`);
+values that differ within 15 significant digits still fail. Read-only.
 If a run's only mismatch is `config.wandb_migrate_source_created_at missing`,
 **do not delete** it. Set that config field on the existing `target_id` to the
 report's `expected_source_created_at`, then re-run `verify-runs`. There is no

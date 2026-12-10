@@ -4687,3 +4687,198 @@ def test_verify_flags_stored_below_artifact_cap(monkeypatch, tmp_path) -> None:
     )
     assert result["ok"] is False
     assert result["mismatches"]
+
+
+def _comparable_digest(row):
+    import hashlib
+
+    from wandb_migrate.runs import _comparable_row, _digest_update_row
+
+    digest = hashlib.sha256()
+    _digest_update_row(digest, _comparable_row(row))
+    return digest.hexdigest()
+
+
+def test_comparable_row_matches_integral_float_in_media_placeholder() -> None:
+    # The backend returns integral media sizes as float64 with a .0 suffix
+    # while the bundle records ints — the same stored value spelled twice.
+    expected = {"m": {"_type": "object3D-file", "sha256": "820d", "size": 4863104}}
+    actual = {"m": {"_type": "object3D-file", "sha256": "820d", "size": 4863104.0}}
+    assert _comparable_digest(expected) == _comparable_digest(actual)
+
+
+def test_comparable_row_decodes_union_scalars() -> None:
+    assert _comparable_digest({"m": {"_type_float64": 1}}) == _comparable_digest({"m": 1})
+    assert _comparable_digest({"m": {"_type_utf8": "N1"}}) == _comparable_digest({"m": "N1"})
+
+
+def test_comparable_row_decodes_union_list_and_struct() -> None:
+    unioned = {
+        "m": {
+            "_type_list": [
+                {
+                    "_type_list": [
+                        {"_type_utf8": "another"},
+                        {"_type_float64": 1},
+                        {"_type_utf8": "bites"},
+                    ]
+                },
+                {"_type_struct": {"the": "dust"}},
+            ]
+        }
+    }
+    assert _comparable_digest(unioned) == _comparable_digest(
+        {"m": [["another", 1, "bites"], {"the": "dust"}]}
+    )
+
+
+def test_comparable_row_decodes_union_with_null_members() -> None:
+    keyed = {"m": {"_type_float64": 1, "_type_list": None, "_type_utf8": None}}
+    assert _comparable_digest(keyed) == _comparable_digest({"m": 1})
+    all_null = {"m": {"_type_float64": None, "_type_utf8": None}}
+    assert _comparable_digest(all_null) == _comparable_digest({"m": None})
+
+
+def test_comparable_row_leaves_real_media_placeholder_untouched() -> None:
+    # `_type` (no trailing name) is a media placeholder, not a union cell.
+    row = {"m": {"_type": "image-file", "path": "media/images/a.png"}}
+    from wandb_migrate.runs import _comparable_row
+
+    assert _comparable_row(row)["m"]["_type"] == "image-file"
+
+
+def test_comparable_row_keeps_bool_and_nonintegral_float() -> None:
+    from wandb_migrate.runs import _comparable_row
+
+    out = _comparable_row({"b": True, "f": 0.5, "n": None})
+    assert out["b"] is True
+    assert out["f"] == 0.5 and isinstance(out["f"], float)
+    assert _comparable_digest({"b": True}) != _comparable_digest({"b": 1})
+    assert _comparable_digest({"f": 0.5}) != _comparable_digest({"f": 0})
+
+
+def test_comparable_row_tolerates_float64_last_digit_drift_only() -> None:
+    # Arrow round-trips large-magnitude float64s with 16th-digit drift; 15
+    # significant digits absorbs it while real drift still fails.
+    assert _comparable_digest({"f": 1.4531604246021382e39}) == _comparable_digest(
+        {"f": 1.453160424602138e39}
+    )
+    assert _comparable_digest({"f": 1.45316042462e39}) != _comparable_digest(
+        {"f": 1.45316042463e39}
+    )
+    assert _comparable_digest({"f": 0.5}) != _comparable_digest({"f": 0.500001})
+
+
+def test_comparable_row_matches_nonfinite_spellings() -> None:
+    assert _comparable_digest({"f": "NaN"}) == _comparable_digest({"f": float("nan")})
+    assert _comparable_digest({"f": "Infinity"}) == _comparable_digest({"f": float("inf")})
+    assert _comparable_digest({"f": "-Infinity"}) == _comparable_digest({"f": float("-inf")})
+
+
+def test_verify_run_accepts_union_encoded_and_integral_float_history(tmp_path) -> None:
+    from wandb_migrate.runs import _verify_run
+
+    bundle = _write_run_bundle(
+        tmp_path,
+        history=[
+            {
+                "_step": 0,
+                "m": {"_type": "object3D-file", "sha256": "820d", "size": 4863104},
+                "mixed": 1,
+            },
+            {"_step": 1, "mixed": "N1"},
+            {"_step": 2, "mixed": [["another", 1, "bites"], {"the": "dust"}]},
+        ],
+        summary={},
+    )
+    target_run = FakeTargetRun(
+        summary_metrics={},
+        history=[
+            {
+                "_step": 0,
+                "m": {"_type": "object3D-file", "sha256": "820d", "size": 4863104.0},
+                "mixed": {"_type_float64": 1, "_type_list": None, "_type_utf8": None},
+            },
+            {"_step": 1, "mixed": {"_type_utf8": "N1"}},
+            {
+                "_step": 2,
+                "mixed": {
+                    "_type_list": [
+                        {
+                            "_type_list": [
+                                {"_type_utf8": "another"},
+                                {"_type_float64": 1},
+                                {"_type_utf8": "bites"},
+                            ]
+                        },
+                        {"_type_struct": {"the": "dust"}},
+                    ]
+                },
+            },
+        ],
+    )
+    result = _verify_run(
+        FakeApi(target_run),
+        bundle,
+        {"id": "r1", "bundle_path": "runs/r1"},
+        ProjectRef.parse("target/project"),
+        include_internal_keys=False,
+    )
+
+    assert result["ok"] is True
+    assert result["mismatches"] == []
+
+
+def test_comparable_row_does_not_collapse_small_nonzero_to_zero() -> None:
+    # Rounding to 6dp turns 4e-7 into 0.0; it must stay a float digest so a
+    # target that stored integer 0 does not compare equal.
+    assert _comparable_digest({"f": 0.0000004}) != _comparable_digest({"f": 0})
+    assert _comparable_digest({"f": 0.0}) == _comparable_digest({"f": 0})
+
+
+def test_comparable_row_distinguishes_utf8_union_nonfinite_token() -> None:
+    # A union _type_utf8 arm carrying "NaN" is a literal string; the same
+    # spelling in a float arm or a plain cell is the numeric value.
+    assert _comparable_digest({"m": {"_type_utf8": "NaN"}}) != _comparable_digest(
+        {"m": float("nan")}
+    )
+    assert _comparable_digest({"m": {"_type_utf8": "NaN"}}) != _comparable_digest(
+        {"m": "NaN"}
+    )
+    assert _comparable_digest({"m": {"_type_utf8": "NaN"}}) == _comparable_digest(
+        {"m": {"_type_utf8": "NaN", "_type_float64": None}}
+    )
+
+
+def test_verify_run_decodes_union_rows_before_deep_media(tmp_path, monkeypatch) -> None:
+    # Union-encoded history cells must reach verify_media_content decoded, or
+    # a mixed-type column's media placeholder reads as "missing" and skips.
+    import wandb_migrate.runs as runs_module
+    from wandb_migrate.runs import _verify_run
+
+    captured = {}
+
+    def fake_verify_media_content(**kwargs):
+        captured.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr(runs_module, "verify_media_content", fake_verify_media_content)
+    bundle = _write_run_bundle(
+        tmp_path,
+        history=[{"_step": 0, "m": 1}],
+        summary={},
+    )
+    target_run = FakeTargetRun(
+        summary_metrics={},
+        history=[{"_step": 0, "m": {"_type_float64": 1, "_type_utf8": None}}],
+    )
+    _verify_run(
+        FakeApi(target_run),
+        bundle,
+        {"id": "r1", "bundle_path": "runs/r1"},
+        ProjectRef.parse("target/project"),
+        include_internal_keys=False,
+        deep_media=True,
+    )
+    assert captured["actual_history"][0]["m"] == 1
+    assert captured["expected_history"][0]["m"] == 1

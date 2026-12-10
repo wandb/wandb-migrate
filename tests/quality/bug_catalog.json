@@ -715,6 +715,24 @@
     "tests/quality/test_bug_class_guards.py::test_table_nan_tolerance_preserves_real_differences",
     "tests/live/test_edge_cases.py::test_bug_table_arrays_and_deep_artifact_verification"
    ]
-  }
+  },
+ {
+  "id": "history-union-and-integral-float-false-mismatch",
+  "found": "live verify: an SDK-replay migration's target spelled integral numbers as float64 and mixed-type columns as Arrow-union cells while its history was value-identical to the source",
+  "fix": "this change",
+  "class": "tolerance-masks-drift",
+  "status": "fixed",
+  "guards": [
+   "tests/test_runs.py::test_comparable_row_matches_integral_float_in_media_placeholder",
+   "tests/test_runs.py::test_comparable_row_decodes_union_scalars",
+   "tests/test_runs.py::test_comparable_row_decodes_union_list_and_struct",
+   "tests/test_runs.py::test_comparable_row_decodes_union_with_null_members",
+   "tests/test_runs.py::test_comparable_row_leaves_real_media_placeholder_untouched",
+   "tests/test_runs.py::test_comparable_row_keeps_bool_and_nonintegral_float",
+   "tests/test_runs.py::test_comparable_row_tolerates_float64_last_digit_drift_only",
+   "tests/test_runs.py::test_comparable_row_matches_nonfinite_spellings",
+   "tests/test_runs.py::test_verify_run_accepts_union_encoded_and_integral_float_history"
+  ]
+ }
  ]
 }

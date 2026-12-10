@@ -3090,7 +3090,7 @@ def _verify_run(
         result["deep_media_skipped"] = ["payload pruned: deep media not compared"]
     elif deep_media:
         actual_rows = [
-            _normalize_history_row(row, include_internal_keys)
+            _decode_union_value(_normalize_history_row(row, include_internal_keys))
             for row in target_run.scan_history(page_size=history_page_size)
         ]
         deep_mismatches, deep_skipped = verify_media_content(
@@ -3098,7 +3098,7 @@ def _verify_run(
             files_root=run_dir / MEDIA_FILES_DIR,
             expected_summary=expected_summary,
             actual_summary=actual_summary,
-            expected_history=[row for row in expected_rows if row],
+            expected_history=[_decode_union_value(row) for row in expected_rows if row],
             actual_history=[row for row in actual_rows if row],
         )
         result["mismatches"].extend(deep_mismatches)
@@ -4217,14 +4217,89 @@ def _process_history_row(
     return clean, media_paths, table_paths
 
 
+def _decode_union_value(value: Any) -> Any:
+    """Unwrap the Arrow-union cells the server returns for mixed-type columns.
+
+    A column whose values change type across rows comes back from
+    ``scan_history`` as ``{"_type_<name>": member, ...}`` with the unused
+    members null: the plain value is the single non-null member, recursively
+    decoded (``_type_list`` to a list, ``_type_struct`` to a dict); an all-null
+    union is None. Any dict carrying a non-``_type_`` key — including real
+    media placeholders keyed ``_type`` — is left alone.
+    """
+    if isinstance(value, dict):
+        if value and all(key.startswith("_type_") for key in value):
+            non_null = {key: val for key, val in value.items() if val is not None}
+            if not non_null:
+                return None
+            if len(non_null) == 1:
+                (name, member), = non_null.items()
+                if name == "_type_list" and isinstance(member, list):
+                    return [_decode_union_value(item) for item in member]
+                if name == "_type_struct" and isinstance(member, dict):
+                    return {
+                        key: _decode_union_value(val) for key, val in member.items()
+                    }
+                if name == "_type_utf8" and member in ("NaN", "Infinity", "-Infinity"):
+                    # The arm type is trusted metadata: a utf8 "NaN" is a
+                    # literal string, not the numeric non-finite the same
+                    # spelling denotes in float arms and plain cells. The
+                    # private marker keeps the digest distinct either way.
+                    return {"\x00utf8_literal": member}
+                return _decode_union_value(member)
+        return {key: _decode_union_value(val) for key, val in value.items()}
+    if isinstance(value, list):
+        return [_decode_union_value(item) for item in value]
+    return value
+
+
+def _canonical_numbers(value: Any) -> Any:
+    """Integral floats compare as their int value; everything else stays.
+
+    The backend returns integral numbers it stored as float64 with a ``.0``
+    suffix while the bundle records ints, and the two are the same value.
+    Non-finite floats compare as their staged token spellings; ``bool`` is an
+    int subclass but must stay a bool.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        # Staged history emits non-finite cells as the JSON tokens "NaN",
+        # "Infinity" and "-Infinity"; the API read path returns real floats.
+        if value != value:  # NaN
+            return "NaN"
+        if value == float("inf"):
+            return "Infinity"
+        if value == float("-inf"):
+            return "-Infinity"
+    if isinstance(value, (int, float)):
+        # Large numbers round-trip through Arrow/float64 with last-digit drift
+        # (…82e+39 bundled vs …8e+39 served; a 16-digit int 3 lower on the API);
+        # 15 significant digits absorbs it while every smaller discrepancy
+        # still compares exactly. Any float above 2**53 is integral, so the
+        # int canonicalization runs on the significant-digit-rounded value.
+        rounded = float(f"{value:.15g}")
+        return int(rounded) if rounded.is_integer() else rounded
+    if isinstance(value, dict):
+        return {key: _canonical_numbers(val) for key, val in value.items()}
+    if isinstance(value, list):
+        return [_canonical_numbers(item) for item in value]
+    return value
+
+
 def _comparable_row(row: dict[str, Any]) -> dict[str, Any]:
     """One history row reduced to its stable comparable content.
 
     Media placeholders re-upload under target-local paths/artifact refs, so
     only their stable content fields compare; floats are rounded so backend
-    re-serialization precision drift does not fail parity.
+    re-serialization precision drift does not fail parity. Union-encoded
+    cells, non-finite spellings and integral-float spellings are
+    canonicalized because they are server serialization of the same stored
+    value, not drift.
     """
-    return _round_floats(normalize_media_for_compare(row))
+    return _round_floats(
+        _canonical_numbers(normalize_media_for_compare(_decode_union_value(row)))
+    )
 
 
 def _expected_history_stats(

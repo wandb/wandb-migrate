@@ -1,5 +1,7 @@
 import hashlib
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,6 +63,9 @@ def bundle(tmp_path, monkeypatch):
     }
     raw = json.dumps(spec).encode()
     (run_dir / "native_history_spec.json").write_bytes(raw)
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps({"downloaded": 0, "errors": 0, "files": []})
+    )
     record = {
         "id": "source",
         "native_history_spec_digest": hashlib.sha256(raw).hexdigest(),
@@ -176,6 +181,124 @@ def test_native_submit_persists_identity_before_create_and_upload(bundle):
         "native_history_state": "SUCCEEDED",
     }
     assert _entry(bundle[0])["idempotency_key"].startswith("dc-")
+
+
+def test_native_bookkeeping_upload_failure_resumes_without_recommitting(
+    bundle, monkeypatch
+):
+    root, run_dir, _ = bundle
+    bookkeeping_dir = run_dir / "bookkeeping_files"
+    bookkeeping_dir.mkdir()
+    path = bookkeeping_dir / "requirements.txt"
+    path.write_bytes(b"numpy==1.0\n")
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "downloaded": 1,
+                "errors": 0,
+                "files": [
+                    {
+                        "name": path.name,
+                        "size": path.stat().st_size,
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    }
+                ],
+            }
+        )
+    )
+    uploads = []
+
+    class DestinationRun:
+        entity = "team"
+        project = "project"
+        id = "source"
+
+        def upload_file(self, upload_path, root):
+            uploads.append((upload_path, root))
+            assert _entry(root_bundle)["state"] != "SUCCEEDED"
+            if len(uploads) == 1:
+                raise RuntimeError("HTTP 503: target is temporarily unavailable")
+
+    root_bundle = root
+    destination_run = DestinationRun()
+    api = SimpleNamespace(
+        run=lambda name: destination_run
+        if name == "team/project/source"
+        else pytest.fail(f"unexpected target run {name}"),
+        client=SimpleNamespace(
+            execute=lambda *args, **kwargs: {"markRunFilesUploaded": {"success": True}}
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(Api=lambda: api))
+
+    first = Client(root, state="STAGING")
+    with pytest.raises(NativeResumeRequired):
+        invoke(bundle, first)
+
+    assert len(uploads) == 1
+    assert first.calls[-1] == "commit"
+    assert _entry(root)["state"] != "SUCCEEDED"
+
+    resumed = Client(root, state="SUCCEEDED")
+    assert invoke(bundle, resumed) == "source"
+
+    assert resumed.calls == ["create"]
+    assert len(uploads) == 2
+    assert uploads[0] == (str(path), str(bookkeeping_dir))
+    assert _entry(root)["state"] == "SUCCEEDED"
+
+
+def test_native_bookkeeping_upload_retries_429(bundle, monkeypatch):
+    from wandb_migrate import run_bookkeeping
+
+    root, run_dir, _ = bundle
+    bookkeeping_dir = run_dir / "bookkeeping_files"
+    bookkeeping_dir.mkdir()
+    path = bookkeeping_dir / "config.yaml"
+    path.write_bytes(b"model: test\n")
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "downloaded": 1,
+                "errors": 0,
+                "files": [
+                    {
+                        "name": path.name,
+                        "size": path.stat().st_size,
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setattr(run_bookkeeping.time, "sleep", lambda *_args: None)
+    attempts = []
+
+    class RateLimited(Exception):
+        response = SimpleNamespace(status_code=429, headers={"Retry-After": "0"})
+
+    class DestinationRun:
+        entity = "team"
+        project = "project"
+        id = "source"
+
+        def upload_file(self, upload_path, root):
+            attempts.append(upload_path)
+            if len(attempts) == 1:
+                raise RateLimited("rate limited")
+
+    api = SimpleNamespace(
+        run=lambda _name: DestinationRun(),
+        client=SimpleNamespace(
+            execute=lambda *args, **kwargs: {"markRunFilesUploaded": {"success": True}}
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(Api=lambda: api))
+
+    assert invoke(bundle, Client(root, state="SUCCEEDED")) == "source"
+
+    assert attempts == [str(path), str(path)]
+    assert _entry(root)["state"] == "SUCCEEDED"
 
 
 def test_lost_create_response_resumes_by_creating_again(bundle):

@@ -332,7 +332,7 @@ def test_native_metadata_is_copied_and_source_changes_are_rejected(tmp_path, fie
         staging.cleanup()
 
 
-@pytest.mark.parametrize("field,value", [("sweep", "sweep1"), ("used_artifacts", ["dataset:v0"])])
+@pytest.mark.parametrize("field,value", [("sweep", "sweep1")])
 def test_relationship_metadata_still_uses_sdk(tmp_path, field, value):
     run, metadata, run_dir, _, _ = source_run(tmp_path)
     metadata[field] = value
@@ -395,6 +395,38 @@ def test_two_versions_of_one_table_collection_use_sdk(tmp_path, monkeypatch):
         assert calls == []
     finally:
         staging.cleanup()
+
+
+def test_used_artifacts_stay_eligible_for_native_import(tmp_path):
+    # Used artifacts are not history: import-lineage reconnects each run's
+    # "used" links after import, as it does after SDK replay.
+    run, metadata, run_dir, _, _ = source_run(tmp_path)
+    metadata["used_artifacts"] = [{"ref": "src/project/dataset:v0", "type": "dataset"}]
+    run.used_artifacts = lambda: [SimpleNamespace(name="dataset:v0")]
+    probe, _ = probe_for(SourceKeysInfo(keys_info_for(ROWS)))
+    staging = stage(run, run_dir, metadata, probe)
+    try:
+        assert staging.eligible, staging.eligibility
+        assert staging.eligibility["reason"] == "keys_info_matches_footers"
+        assert finalize_native_snapshot(run, run_dir, metadata, {}, staging, include_internal=False)
+        assert staging.eligibility["reason"] == "keys_info_matches_footers"
+        assert (run_dir / SPEC_FILE).exists()
+    finally:
+        staging.cleanup()
+
+
+def test_used_artifact_run_with_artifact_reference_still_uses_sdk(tmp_path):
+    # The reference check still guards server-ID strings inside the summary;
+    # used artifacts alone do not weaken it.
+    run, metadata, run_dir, _, _ = source_run(
+        tmp_path, summary={"best": "wandb-artifact://id/table.json"}
+    )
+    metadata["used_artifacts"] = [{"ref": "src/project/dataset:v0", "type": "dataset"}]
+    run.used_artifacts = lambda: [SimpleNamespace(name="dataset:v0")]
+    probe, _ = probe_for(SourceKeysInfo(keys_info_for(ROWS)))
+    staging = stage(run, run_dir, metadata, probe)
+    staging.cleanup()
+    assert staging.eligibility["reason"] == "artifact_reference_in_summary"
 
 
 def test_lineage_without_a_query_client_is_unknown():
@@ -1148,7 +1180,6 @@ def test_export_run_passes_table_refs_to_media_staging(tmp_path, monkeypatch):
     ("display_name", "changed", "metadata_changed"),
     ("tags", ["changed"], "metadata_changed"),
     ("rawconfig", None, "raw_config_unavailable"),
-    ("used_artifacts", lambda: ["dataset:v0"], "unsupported_metadata"),
     ("_attrs", {"branchPoint": {"step": 1}}, "branch_point_reported"),
 ])
 def test_native_metadata_refresh_keeps_eligibility_guards(tmp_path, field, value, reason):

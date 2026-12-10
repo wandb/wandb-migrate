@@ -25,6 +25,10 @@ under **Unreleased** (`scripts/check.sh` enforces it).
   collection (same entry filename, different contents); the collision is
   detected before any artifact download, so no native intent or job is
   created.
+- Native history import now direct-copies runs that used artifacts:
+  `import-lineage` reconnects each run's "used" links after import, as it does
+  after SDK replay. Sweep membership still uses SDK replay, and
+  `wandb-artifact://` references inside history or summary still do.
 - `import-artifacts` re-uploads a direct-copy run's staged bookkeeping files
   after resuming it to log an artifact, so the resume session's regenerated
   files no longer replace the preserved source bytes.

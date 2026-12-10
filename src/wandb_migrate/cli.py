@@ -289,6 +289,7 @@ def _add_migrate_pipeline_flags(parser: argparse.ArgumentParser) -> None:
     """
     _add_verify_settle_flag(parser)
     _add_source_read_flags(parser)
+    _add_history_import_flag(parser, stage="forwarded to run export and import")
     parser.add_argument(
         "--run-files",
         choices=["none", "code", "all"],
@@ -856,6 +857,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "re-import one sweep's runs without replaying the whole project."
         ),
     )
+    _add_history_import_flag(import_runs, stage="'native' needs a bundle exported with 'native'")
     import_runs.add_argument(
         "--allow-unmapped-sweeps",
         action="store_true",
@@ -1776,6 +1778,7 @@ def _handle_migrate(args: argparse.Namespace) -> int:
         run_filters=json.loads(args.run_filter_json) if args.run_filter_json else None,
         verify=args.verify,
         history_page_size=args.history_page_size,
+        history_import=args.history_import,
         dry_run=args.dry_run,
     )
     return MigrateOrchestrator(options).run()
@@ -1801,6 +1804,7 @@ def _handle_migrate_batch(args: argparse.Namespace) -> int:
         run_filters=json.loads(args.run_filter_json) if args.run_filter_json else None,
         verify=args.verify,
         history_page_size=args.history_page_size,
+        history_import=args.history_import,
         dry_run=args.dry_run,
     )
     return BatchMigrateOrchestrator(options).run()
@@ -1973,6 +1977,7 @@ def _handle_import_runs(args: argparse.Namespace) -> int:
         strict_run_ids=strict_run_ids,
         allow_unmapped_sweeps=args.allow_unmapped_sweeps,
         replace_existing=args.replace_existing_runs,
+        history_import=args.history_import,
     )
     print(mapping)
     # Every selected run is attempted before this point (a failing run never

@@ -214,6 +214,7 @@ class BatchMigrateOptions:
     verify: bool = False
     history_page_size: int | None = None
     run_files: str = "code"
+    history_import: str = "sdk"
     dry_run: bool = False
 
     def migrate_options(self, pair: ProjectPair) -> MigrateOptions:
@@ -233,12 +234,56 @@ class BatchMigrateOptions:
             run_filters=self.run_filters,
             verify=self.verify,
             history_page_size=self.history_page_size,
+            history_import=self.history_import,
             dry_run=self.dry_run,
         )
 
 
 def _note(message: str) -> None:
     emit(message)
+
+
+def history_import_paths(bundle: Path) -> dict[str, Any]:
+    """The project's history import path counts from its bundle manifest.
+
+    ``export`` is the per-run direct-copy eligibility decided before any
+    import (with the RFC fallback scenario counts); ``import`` is the path each
+    run actually took on the target, from the import ledger.
+    """
+    try:
+        manifest = json.loads((bundle / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(manifest, dict):
+        return {}
+    result = {}
+    if isinstance(manifest.get("native_history_eligibility"), dict):
+        result["export"] = manifest["native_history_eligibility"]
+    if isinstance(manifest.get("native_history_import"), dict):
+        result["import"] = manifest["native_history_import"]
+    return result
+
+
+def _batch_history_import_paths(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per-project direct-copy vs SDK replay counts, and the batch totals."""
+    totals: dict[str, int] = {}
+    scenarios: dict[str, int] = {}
+    projects = {}
+    for item in results:
+        paths = (item.get("history_import_paths") or {}).get("import")
+        if not paths:
+            continue
+        projects[f"{item['source']} -> {item['target']}"] = {
+            "direct_copy": paths.get("direct_copy", 0),
+            "sdk_replay": paths.get("sdk_replay", 0),
+            "fallback_scenarios": paths.get("fallback_scenarios", {}),
+            "unavailable_reasons": paths.get("unavailable_reasons", {}),
+        }
+        for key in ("direct_copy", "sdk_replay"):
+            totals[key] = totals.get(key, 0) + int(paths.get(key, 0))
+        for name, count in (paths.get("fallback_scenarios") or {}).items():
+            scenarios[name] = scenarios.get(name, 0) + int(count)
+    return {"totals": {**totals, "fallback_scenarios": scenarios}, "projects": projects}
 
 
 class BatchMigrateOrchestrator:
@@ -321,6 +366,9 @@ class BatchMigrateOrchestrator:
         result.update(status=_pair_status(status, success_status), exit_code=status)
         if error is not None:
             result["error"] = error
+        paths = history_import_paths(batch_bundle_dir(pair.source, pair.target))
+        if paths:
+            result["history_import_paths"] = paths
         self._record(pair, result)
         return result
 
@@ -357,6 +405,11 @@ class BatchMigrateOrchestrator:
             "projects_skipped": len(by_status["skipped"]),
             "projects": results,
         }
+        if options.history_import == "native":
+            summary["history_import_paths"] = _batch_history_import_paths(results)
+            self._report["history_import_paths"] = summary["history_import_paths"]
+            if not options.dry_run:
+                atomic_write_json(options.report, self._report)
         print(json.dumps(summary, indent=2, sort_keys=True), flush=True)
         if by_status["failed"]:
             _note(

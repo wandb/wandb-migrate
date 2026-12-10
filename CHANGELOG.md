@@ -10,6 +10,17 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ## [Unreleased]
 
+### Added
+
+- Added `import-runs`, `migrate`, and `migrate-batch` `--history-import
+  {sdk,native}` (default `sdk`): with `native`, runs that carry a staged native
+  snapshot are copied through the target's version-two history import API when
+  it is available and within its limits; every other run SDK-replays. Native
+  submissions are tracked in `target/native_history_imports.json` with
+  idempotent resume semantics — a pending job resumes on rerun, `FAILED` jobs
+  report a repair action, and `sdk` mode refuses a run whose native submission
+  is pending rather than replaying it.
+
 ### Changed
 
 - Upgraded pinned `wandb` SDK dependency to `wandb[media]==0.31.3` and

@@ -643,6 +643,25 @@ def test_options_forward_resolution_and_comments(monkeypatch, tmp_path) -> None:
     assert report_verify["kwargs"]["include_comments"] is True
 
 
+@pytest.mark.parametrize("history_import", ["sdk", "native"])
+def test_options_forward_history_import_to_run_export_and_import(
+    monkeypatch, tmp_path, history_import
+) -> None:
+    stages = FakeStages(monkeypatch)
+
+    assert _run(_options(tmp_path, history_import=history_import)) == 0
+
+    (run_export,) = stages.calls_for("export-runs")
+    assert run_export["kwargs"]["options"].history_import == history_import
+    (run_import,) = stages.calls_for("import-runs")
+    assert run_import["kwargs"]["history_import"] == history_import
+
+
+
+def test_history_import_defaults_to_sdk() -> None:
+    assert MigrateOptions(source="a/b", target="c/d", bundle=Path("x")).history_import == "sdk"
+
+
 def test_options_forward_report_and_artifact_escape_hatches(
     monkeypatch, tmp_path
 ) -> None:

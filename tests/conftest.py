@@ -13,12 +13,15 @@ from wandb_migrate.source_reads import (
 
 @pytest.fixture(autouse=True)
 def isolated_native_history_checks() -> None:
-    """Forget the once-per-process source direct-copy check."""
+    """Forget the once-per-process source and target direct-copy checks."""
+    from wandb_migrate.native_history_adapter import reset_target_capabilities
     from wandb_migrate.native_history_bundle import reset_native_source_probes
 
     reset_native_source_probes()
+    reset_target_capabilities()
     yield
     reset_native_source_probes()
+    reset_target_capabilities()
 
 
 @pytest.fixture(autouse=True)

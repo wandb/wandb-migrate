@@ -208,9 +208,16 @@ class _HttpJsonClient:
                     )
             if not data:
                 return {}
-            value = json.loads(data)
+            try:
+                value = json.loads(data)
+            except ValueError as exc:
+                raise NativeHistoryError(
+                    200, operation, "response body is not JSON"
+                ) from exc
             if not isinstance(value, dict):
-                raise RuntimeError("Native history response must be a JSON object")
+                raise NativeHistoryError(
+                    200, operation, "response body is not a JSON object"
+                )
             return value
 
 
@@ -510,3 +517,63 @@ def upload_staged_objects(
         if partition["name"] not in selected:
             put(client.upload, job_id, partition, directory)
 
+def main() -> None:
+    """Submit or resume an internal native-only import, without SDK replay."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project")
+    parser.add_argument("spec", type=Path)
+    parser.add_argument(
+        "partition_directory",
+        type=Path,
+        help=f"Directory holding the partitions and {KEYS_INFO_UPLOAD}",
+    )
+    parser.add_argument("--idempotency-key", required=True)
+    parser.add_argument(
+        "--job-id", type=int, help="Expected job identity when resuming"
+    )
+    args = parser.parse_args()
+    if args.spec.stat().st_size > MAX_RESPONSE_BYTES:
+        parser.error("The spec must be no larger than 2 MiB")
+    spec = json.loads(args.spec.read_text())
+    client = NativeHistoryClient(args.project)
+    keys_info_path = args.partition_directory / KEYS_INFO_UPLOAD
+    client.validate_object(
+        keys_info_path, spec["keys_info"]["size"], spec["keys_info"]["sha256"]
+    )
+    for partition in spec["snapshot"]["partitions"]:
+        client.validate_partition(partition, args.partition_directory)
+    try:
+        response = client.create(args.idempotency_key, spec)
+    except NativeImportUnavailable as exc:
+        parser.error(str(exc))
+    job = response.get("job", response)
+    job_id = job["id"]
+    print(json.dumps({"job_id": job_id, "state": job["state"]}), flush=True)
+    if args.job_id is not None and args.job_id != job_id:
+        parser.error("Idempotency key resolved to a different job than --job-id")
+    if job["state"] == "STAGING":
+        selected = {
+            item["partition_name"]
+            for item in response.get("uploads", [])
+            if item.get("state") == "SELECTED"
+        }
+        upload_staged_objects(
+            client,
+            job_id,
+            spec,
+            args.partition_directory,
+            keys_info_path,
+            selected=selected,
+            recreate=lambda: client.create(args.idempotency_key, spec),
+        )
+    if job["state"] != "SUCCEEDED":
+        job = client.commit_until_final(
+            job_id, probe=lambda: client.create(args.idempotency_key, spec)
+        )
+    print(json.dumps(job), flush=True)
+
+
+if __name__ == "__main__":
+    main()

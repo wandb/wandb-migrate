@@ -270,3 +270,136 @@ def test_audit_command_reads_default_lineage_report(tmp_path, capsys) -> None:
     assert status == 1
     assert printed["exact"] is False
     assert printed["lineage_runs_failed"] == 1
+
+
+def test_audit_blocks_on_unfinished_native_history_import() -> None:
+    ledger = {
+        "imports": {
+            "a": {"mode": "NATIVE", "state": "SUCCEEDED", "target_run_id": "ok1"},
+            "b": {"mode": "SDK", "state": "INTENT", "target_run_id": "sdk1"},
+            "c": {
+                "mode": "NATIVE",
+                "state": "FAILED",
+                "target_run_id": "bad1",
+                "error_code": "snapshot_mismatch",
+                "error_message": "partition 0000.parquet row count 19 != KeysInfo 20",
+            },
+            "d": {"mode": "NATIVE", "state": "STAGING", "target_run_id": "stuck1"},
+        }
+    }
+    audit = audit_exact_parity(
+        run_report={"summary": {"ok": True, "runs_checked": 4, "runs_ok": 4}},
+        native_history_ledger=ledger,
+    )
+
+    assert audit["exact"] is False
+    [blocker] = audit["blockers"]
+    assert blocker["kind"] == "native_history_import_unfinished"
+    assert blocker["count"] == 2
+    assert blocker["remediation"]["status"] == "pipeline_actionable"
+    by_run = {entry["run"]: entry for entry in blocker["imports"]}
+    assert by_run["bad1"]["error_code"] == "snapshot_mismatch"
+    assert "row count 19" in by_run["bad1"]["error_message"]
+    assert by_run["stuck1"]["state"] == "STAGING"
+    assert "ok1" not in by_run and "sdk1" not in by_run
+
+
+def test_audit_passes_when_every_native_import_succeeded() -> None:
+    audit = audit_exact_parity(
+        run_report={"summary": {"ok": True, "runs_checked": 1, "runs_ok": 1}},
+        native_history_ledger={
+            "imports": {"a": {"mode": "NATIVE", "state": "SUCCEEDED", "target_run_id": "ok1"}}
+        },
+    )
+    assert audit["exact"] is True
+
+
+def test_audit_command_reads_native_history_ledger(tmp_path, capsys) -> None:
+    bundle = tmp_path / "bundle"
+    target = bundle / "target"
+    target.mkdir(parents=True)
+    (target / "verification.json").write_text(
+        json.dumps({"summary": {"ok": True, "runs_checked": 1, "runs_ok": 1}})
+    )
+    (target / "native_history_imports.json").write_text(
+        json.dumps(
+            {
+                "imports": {
+                    "x": {
+                        "mode": "NATIVE",
+                        "state": "FAILED",
+                        "target_run_id": "r1",
+                        "error_code": "footer_mismatch",
+                    }
+                }
+            }
+        )
+    )
+
+    status = main(["audit", str(bundle)])
+    printed = json.loads(capsys.readouterr().out)
+
+    assert status == 1
+    assert printed["exact"] is False
+    assert printed["native_history_imports_unfinished"] == 1
+    assert printed["pipeline_actionable_blocker_count"] == 1
+
+
+def test_audit_ignores_native_jobs_outside_active_mappings() -> None:
+    # A failed job repaired under a fresh id, and a job for a different
+    # target project, must not block the audit.
+    ledger = {
+        "imports": {
+            "team/project:train": {
+                "mode": "NATIVE",
+                "state": "FAILED",
+                "target_project": "team/project",
+                "target_run_id": "train",
+            },
+            "team/other:train": {
+                "mode": "NATIVE",
+                "state": "FAILED",
+                "target_project": "team/other",
+                "target_run_id": "train",
+            },
+            "team/project:train-r1": {
+                "mode": "NATIVE",
+                "state": "SUCCEEDED",
+                "target_project": "team/project",
+                "target_run_id": "train-r1",
+            },
+        }
+    }
+    audit = audit_exact_parity(
+        run_report={"summary": {"ok": True}},
+        native_history_ledger=ledger,
+        active_run_ids={"train-r1"},
+        target_projects={"team/project"},
+    )
+    assert not any(
+        blocker["kind"] == "native_history_import_unfinished"
+        for blocker in audit["blockers"]
+    )
+
+
+def test_audit_reports_unfinished_native_job_for_active_mapping() -> None:
+    ledger = {
+        "imports": {
+            "team/project:train": {
+                "mode": "NATIVE",
+                "state": "FAILED",
+                "target_project": "team/project",
+                "target_run_id": "train",
+            }
+        }
+    }
+    audit = audit_exact_parity(
+        run_report={"summary": {"ok": True}},
+        native_history_ledger=ledger,
+        active_run_ids={"train"},
+        target_projects={"team/project"},
+    )
+    assert any(
+        blocker["kind"] == "native_history_import_unfinished"
+        for blocker in audit["blockers"]
+    )

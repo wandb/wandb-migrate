@@ -755,6 +755,28 @@
    "tests/test_runs.py::test_comparable_row_matches_nonfinite_spellings",
    "tests/test_runs.py::test_verify_run_accepts_union_encoded_and_integral_float_history"
   ]
- }
+ },
+  {
+   "id": "native-media-metadata-unchecked",
+   "found": "large-run native direct-copy validation: downloaded media bytes matched, but size and MD5 metadata were missing and the run verifier ignored them",
+   "fix": "this change",
+   "class": "verify-compares-nothing",
+   "status": "fixed",
+   "guards": [
+    "tests/test_runs.py::test_native_media_metadata_fails_verify_until_repaired",
+    "tests/quality/test_bug_class_guards.py::test_native_file_verifier_checks_each_reference_independently"
+   ]
+  },
+  {
+   "id": "native-repeated-table-collection-collides",
+   "found": "review: when a run logs two versions of one table collection (same entry filename, different contents), stage_referenced_artifacts downloaded both versions into the same native_artifacts/<collection>/ entry path and Core rejected the repeated collection only after native intent was saved",
+   "fix": "this change",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_native_history_references.py::test_repeated_table_collection_is_ineligible_before_any_download",
+    "tests/test_native_history_bundle.py::test_two_versions_of_one_table_collection_use_sdk"
+   ]
+  }
  ]
 }

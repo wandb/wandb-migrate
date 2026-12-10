@@ -20,6 +20,11 @@ under **Unreleased** (`scripts/check.sh` enforces it).
   idempotent resume semantics — a pending job resumes on rerun, `FAILED` jobs
   report a repair action, and `sdk` mode refuses a run whose native submission
   is pending rather than replaying it.
+- Native history import now falls back to whole-run SDK replay with reason
+  `table_collection_repeated` when a run logged two versions of one table
+  collection (same entry filename, different contents); the collision is
+  detected before any artifact download, so no native intent or job is
+  created.
 - Native history import now copies notes, group and job type with the run
   metadata. Destinations that do not advertise support for these fields use
   SDK replay before submission; sweep membership still uses SDK replay.

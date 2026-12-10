@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from wandb_migrate import __version__
 from wandb_migrate import target_precheck
+from wandb_migrate.native_history_references import verify_native_run_files
 from wandb_migrate.native_history_adapter import (
     native_source_is_pinned,
     native_submission_info,
@@ -1582,6 +1583,10 @@ def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[
         if native_staging is not None and native_staging.eligible:
             history_rows = native_staging.inspection.visible_rows
             digest = None
+            # Direct copy uploads the source's media files and table artifacts
+            # unchanged, so the table overlay (which rewrites table files for
+            # SDK replay) is skipped; a later rejection stages it then.
+            media_paths = set(native_staging.media_paths)
         else:
             history_rows, media_paths, table_placeholders = _export_history_rows(
                 run, run_dir, history_path, options,
@@ -1595,7 +1600,8 @@ def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[
 
     history_export_seconds = time.monotonic() - history_started
     media_paths |= collect_media_paths(summary)
-    _collect_table_placeholders(summary, table_placeholders, table_refs)
+    if native_staging is None or not native_staging.eligible:
+        _collect_table_placeholders(summary, table_placeholders, table_refs)
     media_manifest = timed_call("media_download_and_tables", _export_run_media,
         run, run_dir, sorted(media_paths), table_placeholders, options,
         table_refs=table_refs,
@@ -1657,6 +1663,14 @@ def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[
                     "re-run export to capture the current snapshot"
                 )
             else:
+                if native_staging.table_placeholders and options.download_media:
+                    stage_table_artifact_media(
+                        run,
+                        native_staging.table_placeholders,
+                        run_dir / MEDIA_FILES_DIR,
+                        stop_on_server_pressure=options.stop_on_server_pressure,
+                        workers=options.media_workers,
+                    )
                 # Rejected after staging: SDK replay converts the copy already
                 # downloaded instead of reading the source again.
                 record["history_rows"], record["history_digest"] = (
@@ -3452,6 +3466,16 @@ def _verify_run(
                 for f in target_run.files()
             }
             result["mismatches"].extend(_run_file_mismatches(expected_files, target_files))
+
+    if native_submission_info(bundle_root, target.path, lookup_id).get("history_import_path") == "direct_copy":
+        if record.get("payload_pruned"):
+            result["native_media_metadata_skipped"] = "payload pruned: native spec not available"
+        else:
+            result["mismatches"].extend(
+                verify_native_run_files(
+                    _record_dir(bundle_root, record["bundle_path"]) / NATIVE_SPEC_FILE, target_run
+                )
+            )
 
     if deep_media and record.get("payload_pruned"):
         # The bundled media bytes are gone; comparing against nothing would

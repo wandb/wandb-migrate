@@ -44,6 +44,7 @@ source of truth for the current counts; this page doesn't copy them.
 | `manual-provenance-repair-docs` | #77 review: standard repair docs still directed metadata-only failures toward deletion | this change; exclude missing-provenance-only runs at every repair entry point | docs-drift |
 | `missing-provenance-destructive-repair` | #77 review: an older import missing only source-date metadata received delete/recreate guidance | this change; classify the missing field separately and preserve those run identities | identity-mapping |
 | `source-run-created-at-not-preserved` | field report: original run creation time existed only in the export bundle | this change; retained as verified destination config metadata | silent-loss |
+| `native-media-metadata-unchecked` | large-run direct-copy test: media bytes intact, file size zero and MD5 missing | this change | verify-compares-nothing |
 | `artifact-version-gaps` | field report: skipped versions after gaps | #61 | identity-mapping |
 | `system-event-null-padding-compaction-loss` | large-run direct-copy test: null padding erased numeric columns during compaction | this change | server-semantics |
 | `repeat-migration-overwrites-provenance` | large-run direct-copy test: SDK fallback replaced the original source marker | this change | identity-mapping |
@@ -92,6 +93,7 @@ source of truth for the current counts; this page doesn't copy them.
 | `abort-terminate-workers-returns-before-exit` | **Python 3.14/3.15 review**: `_abort_partition_executor` returned right after calling Python 3.14's `ProcessPoolExecutor.terminate_workers()`, which clears `_processes` and sends `SIGTERM` without joining or escalating to `SIGKILL` | this change | false-success |
 | `abort-manager-thread-reap-race` | **CI Python 3.11 matrix**: `_ExecutorManagerThread` and `_abort_partition_executor` raced on `os.waitpid()` inside `Popen.poll()`, causing `process.kill()` to hit `ProcessLookupError` and return while `is_alive()` still reported `True` until the manager thread wrote `returncode` | this change | false-success |
 | `history-union-and-integral-float-false-mismatch` | **live verify of an SDK-replay migration**: target history spelled integral numbers as float64 (`4863104.0`), mixed-type columns as Arrow-union cells (`{"_type_float64": 1, …}`), and NaN as a float vs the `"NaN"` token while being value-identical to the source | decode union cells recursively, map non-finite floats to their token spellings, compare numbers at 15 significant digits with integral→int | tolerance-masks-drift |
+| `native-repeated-table-collection-collides` | review: two versions of one table collection staged into the same `native_artifacts/<collection>/` path; Core rejected the repeat only after native intent was saved — now caught before any download with reason `table_collection_repeated` | this change | silent-loss |
 
 ## Open (known, tracked, not yet fixed)
 

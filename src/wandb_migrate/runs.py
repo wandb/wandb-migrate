@@ -17,6 +17,15 @@ from typing import Any, Callable, Iterable, Iterator
 
 from wandb_migrate import __version__
 from wandb_migrate import target_precheck
+from wandb_migrate.native_history_bundle import (
+    PARTITION_DIR as NATIVE_PARTITION_DIR,
+    SPEC_FILE as NATIVE_SPEC_FILE,
+    finalize_native_snapshot,
+    native_source_probe,
+    stage_native_snapshot,
+    summarize_native_eligibility,
+    unavailable_eligibility,
+)
 from wandb_migrate.bundle_io import (
     atomic_write_json,
     locked_update_json,
@@ -274,6 +283,19 @@ class RunExportOptions:
     # (running runs, stale snapshots, and older backends have no proven
     # complete history artifact).
     history_source: str = "auto"
+    # How import-runs will write history: "sdk" (default) replays it through
+    # the SDK, so no native snapshot is staged; "native" also stages a native
+    # Parquet snapshot per eligible run for the history import API.
+    history_import: str = "sdk"
+    # Set when a once-per-migration check already ruled direct copy out (for
+    # example the target does not serve version two): no run is staged and
+    # each records this reason.
+    native_unavailable_reason: str | None = None
+
+
+# History import paths for --history-import. SDK replay stays the default so a
+# native-import defect can never affect a migration that did not opt in.
+HISTORY_IMPORT_MODES = ("sdk", "native")
 
 
 class RunBundleExporter:
@@ -550,6 +572,7 @@ class RunBundleExporter:
             # `last_export` stays a scoped-pass marker (readers key off its
             # presence), so the unscoped pass records its clock separately.
             manifest["export_timing"] = stopwatch.timing()
+            manifest["native_history_eligibility"] = summarize_native_eligibility(_read_jsonl(index_path))
             _write_json(bundle_root / "manifest.json", manifest)
         emit(
             f"export complete ({exported}/{count} runs exported"
@@ -1394,9 +1417,11 @@ class RunStateRepairer:
 
 
 def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[str, Any]:
+    export_started = time.monotonic()
     with phase("metadata_and_lineage"):
         run_dir = _run_dir(bundle_root, run.id)
         run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / NATIVE_SPEC_FILE).unlink(missing_ok=True)
 
         raw_config = _json_safe(getattr(run, "config", {}) or {})
         config = _filter_keys(raw_config, options.include_internal_keys)
@@ -1436,6 +1461,7 @@ def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[
         }
         _write_json(run_dir / "metadata.json", metadata)
 
+    history_started = time.monotonic()
     history_path = run_dir / "history.jsonl"
     if history_path.exists():
         history_path.unlink()
@@ -1444,6 +1470,163 @@ def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[
     table_placeholders: dict[str, list[str]] = {}
     table_refs: dict[str, str] = {}
 
+    native_staging = None
+    native_snapshot_seconds = 0.0
+    if options.history_import == "native":
+        # Direct copy is decided before history.jsonl exists: the artifact is
+        # downloaded once, and history.jsonl is built only for SDK replay.
+        snapshot_started = time.monotonic()
+        if options.native_unavailable_reason is not None:
+            from wandb_migrate.native_history_bundle import NativeStaging
+
+            native_staging = NativeStaging(
+                unavailable_eligibility(options.native_unavailable_reason)
+            )
+        elif options.history_source == "scan":
+            # The operator asked for the scan path explicitly; staging the
+            # artifact would silently route around it.
+            from wandb_migrate.native_history_bundle import NativeStaging
+
+            native_staging = NativeStaging(
+                unavailable_eligibility("history_source_scan")
+            )
+        else:
+            entity = getattr(run, "entity", None)
+            project = getattr(run, "project", None)
+            native_staging = timed_call(
+                "native_history_snapshot",
+                stage_native_snapshot,
+                run,
+                run_dir,
+                metadata,
+                probe=native_source_probe(f"{entity}/{project}")
+                if entity and project
+                else None,
+                include_internal=options.include_internal_keys,
+            )
+        native_snapshot_seconds = time.monotonic() - snapshot_started
+    try:
+        if native_staging is not None and native_staging.eligible:
+            history_rows = native_staging.inspection.visible_rows
+            digest = None
+        else:
+            history_rows, media_paths, table_placeholders = _export_history_rows(
+                run, run_dir, history_path, options,
+                predownloaded=native_staging,
+                table_refs=table_refs,
+            )
+            digest = timed_call("history_checksum", _file_sha256, history_path)
+    finally:
+        if native_staging is not None:
+            native_staging.cleanup()
+
+    history_export_seconds = time.monotonic() - history_started
+    media_paths |= collect_media_paths(summary)
+    _collect_table_placeholders(summary, table_placeholders, table_refs)
+    media_manifest = timed_call("media_download_and_tables", _export_run_media,
+        run, run_dir, sorted(media_paths), table_placeholders, options,
+        table_refs=table_refs,
+    )
+    events_manifest = timed_call("system_events", _export_run_system_events, run, run_dir, options)
+    logs_manifest = timed_call("console_logs", _export_run_console_logs, run, run_dir, options)
+    run_files_manifest = timed_call("run_files_download", _export_run_files, run, run_dir, options)
+
+    record = {
+        "id": run.id,
+        "name": metadata["name"],
+        "state": metadata["state"],
+        "bundle_path": f"runs/{run.id}",
+        "history_rows": history_rows,
+        "history_digest": digest,
+        "metadata_digest": _file_sha256(run_dir / "metadata.json"),
+        "media_files": media_manifest["downloaded"],
+        "media_errors": media_manifest["errors"],
+        "run_files": run_files_manifest["downloaded"],
+        "run_files_errors": run_files_manifest["errors"],
+        "events_rows": events_manifest["rows"],
+        "events_errors": events_manifest["errors"],
+        "events_digest": events_manifest["digest"],
+        "logs_rows": logs_manifest["rows"],
+        "logs_errors": logs_manifest["errors"],
+        "logs_digest": logs_manifest["digest"],
+    }
+    if native_staging is None:
+        record["native_history_eligibility"] = {
+            "status": "sdk_required",
+            "reason": "sdk_selected",
+            "category": "native_unavailable",
+        }
+    else:
+        if native_staging.eligible:
+            finalize_started = time.monotonic()
+            staged = finalize_native_snapshot(
+                run, run_dir, metadata, record, native_staging,
+                include_internal=options.include_internal_keys,
+            )
+            if staged:
+                record["native_history_snapshot_id"] = native_staging.artifact.id
+                record["native_history_spec_digest"] = _file_sha256(
+                    run_dir / NATIVE_SPEC_FILE
+                )
+                # history.jsonl is materialized from the staged Parquet only if
+                # import or verify needs it.
+                record["history_materialization"] = {
+                    "source": "native_history",
+                    "include_internal_keys": options.include_internal_keys,
+                }
+            elif native_staging.eligibility.get("reason") == "source_changed":
+                # The staged artifact is stale — the source logged a newer
+                # history artifact mid-export — so converting it would lose
+                # rows. Fail the run; the next pass re-exports it fresh.
+                shutil.rmtree(run_dir / NATIVE_PARTITION_DIR, ignore_errors=True)
+                raise RuntimeError(
+                    f"run {run.id}: source history changed during export; "
+                    "re-run export to capture the current snapshot"
+                )
+            else:
+                # Rejected after staging: SDK replay converts the copy already
+                # downloaded instead of reading the source again.
+                record["history_rows"], record["history_digest"] = (
+                    _materialize_staged_history(
+                        run_dir, history_path, options.include_internal_keys
+                    )
+                )
+                shutil.rmtree(run_dir / NATIVE_PARTITION_DIR, ignore_errors=True)
+            native_snapshot_seconds += time.monotonic() - finalize_started
+        record["native_history_eligibility"] = native_staging.eligibility
+        if native_staging.eligibility.get("source_lineage") == "branch_point_reported":
+            emit(
+                f"  warning: {run.id} reports a fork/rewind branch point; native Parquet "
+                "import does not support fork/rewind yet, so this run uses SDK replay, "
+                "which may not reproduce inherited parent history — check its charts "
+                "after import"
+            )
+    record["native_history_preparation"] = {
+        "source_export_seconds": time.monotonic() - export_started,
+        "history_export_seconds": history_export_seconds,
+        "native_snapshot_seconds": native_snapshot_seconds,
+    }
+    return record
+
+
+def _export_history_rows(
+    run: Any,
+    run_dir: Path,
+    history_path: Path,
+    options: RunExportOptions,
+    *,
+    predownloaded: Any = None,
+    table_refs: dict[str, str] | None = None,
+) -> tuple[int, set[str], dict[str, list[str]]]:
+    """Write ``history.jsonl`` for SDK replay from the artifact or a scan.
+
+    ``predownloaded`` is the native staging result: when it already fetched
+    this run's history artifact, its files are converted instead of
+    downloading the artifact again.
+    """
+    history_rows = 0
+    media_paths: set[str] = set()
+    table_placeholders: dict[str, list[str]] = {}
     history_artifact = None
     if options.history_source != "scan":
         history_artifact = _history_artifact(
@@ -1463,14 +1646,25 @@ def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[
             f"  {run.id}: history via wandb-history artifact "
             f"({getattr(history_artifact, 'qualified_name', 'unknown ref')})"
         )
+        reuse = (
+            predownloaded is not None
+            and predownloaded.artifact is not None
+            and getattr(predownloaded.artifact, "id", None)
+            == getattr(history_artifact, "id", object())
+            and predownloaded.downloaded
+            and all(path.suffix == ".parquet" for path in predownloaded.downloaded)
+        )
         history_tmp = Path(tempfile.mkdtemp(prefix=".history-", dir=run_dir))
         try:
-            parquet_files = timed_call(
-                "history_fetch",
-                _download_history_parquet,
-                history_artifact,
-                history_tmp,
-            )
+            if reuse:
+                parquet_files = list(predownloaded.downloaded)
+            else:
+                parquet_files = timed_call(
+                    "history_fetch",
+                    _download_history_parquet,
+                    history_artifact,
+                    history_tmp,
+                )
             conversion = timed_call(
                 "history_process_and_write",
                 _convert_history_parquet,
@@ -1513,37 +1707,50 @@ def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[
                 history_rows += 1
                 media_paths |= collect_media_paths(clean)
                 _collect_table_placeholders(clean, table_placeholders, table_refs)
-    digest = timed_call("history_checksum", _file_sha256, history_path)
+    return history_rows, media_paths, table_placeholders
 
-    media_paths |= collect_media_paths(summary)
-    _collect_table_placeholders(summary, table_placeholders, table_refs)
-    media_manifest = timed_call("media_download_and_tables", _export_run_media,
-        run, run_dir, sorted(media_paths), table_placeholders, options,
-        table_refs=table_refs,
+
+def _materialize_staged_history(
+    run_dir: Path, history_path: Path, include_internal_keys: bool
+) -> tuple[int, str]:
+    """Convert a run's staged native Parquet to ``history.jsonl`` for SDK replay.
+
+    Staged runs are scalar-only (media and table cells keep SDK replay at
+    export), so there are no media paths to collect.
+    """
+    files = sorted((run_dir / NATIVE_PARTITION_DIR).glob("*.parquet"))
+    if not files:
+        raise ValueError(
+            f"{run_dir.name}: no staged native history to replay; re-export this run"
+        )
+    tmp = history_path.with_name(history_path.name + ".tmp")
+    conversion = timed_call(
+        "history_process_and_write",
+        _convert_history_parquet,
+        [str(path) for path in files],
+        str(tmp),
+        include_internal_keys,
     )
-    events_manifest = timed_call("system_events", _export_run_system_events, run, run_dir, options)
-    logs_manifest = timed_call("console_logs", _export_run_console_logs, run, run_dir, options)
-    run_files_manifest = timed_call("run_files_download", _export_run_files, run, run_dir, options)
+    os.replace(tmp, history_path)
+    return conversion.rows, _file_sha256(history_path)
 
-    return {
-        "id": run.id,
-        "name": metadata["name"],
-        "state": metadata["state"],
-        "bundle_path": f"runs/{run.id}",
-        "history_rows": history_rows,
-        "history_digest": digest,
-        "metadata_digest": _file_sha256(run_dir / "metadata.json"),
-        "media_files": media_manifest["downloaded"],
-        "media_errors": media_manifest["errors"],
-        "run_files": run_files_manifest["downloaded"],
-        "run_files_errors": run_files_manifest["errors"],
-        "events_rows": events_manifest["rows"],
-        "events_errors": events_manifest["errors"],
-        "events_digest": events_manifest["digest"],
-        "logs_rows": logs_manifest["rows"],
-        "logs_errors": logs_manifest["errors"],
-        "logs_digest": logs_manifest["digest"],
-    }
+
+def ensure_history_jsonl(bundle_root: Path, record: dict[str, Any]) -> Path:
+    """The run's ``history.jsonl``, built from staged native Parquet if absent.
+
+    Direct-copy candidates are exported without ``history.jsonl``; SDK replay
+    (target unavailable or over its limits) and verification build it locally,
+    without another source read.
+    """
+    run_dir = _record_dir(bundle_root, record["bundle_path"])
+    history_path = run_dir / "history.jsonl"
+    materialization = record.get("history_materialization")
+    if history_path.exists() or not isinstance(materialization, dict):
+        return history_path
+    _materialize_staged_history(
+        run_dir, history_path, bool(materialization.get("include_internal_keys"))
+    )
+    return history_path
 
 
 def _artifact_edge_refs(
@@ -1672,6 +1879,9 @@ def _is_multi_type_field(name: str) -> bool:
     return len(parts) == 3 and parts[0] == "" and parts[1] == "type"
 
 
+_GO_INT_FLOAT_LIMIT = float(1 << 53)
+
+
 def _adapt_parquet_value(value: Any) -> Any:
     """Normalize a parquet cell to what ``scan_history`` would have returned.
 
@@ -1679,8 +1889,12 @@ def _adapt_parquet_value(value: Any) -> Any:
     encoder emits integral ``float64`` values as ``1``; the artifact's
     parquet columns carry the same values as ``1.0``. Coercing integral
     floats keeps artifact-sourced rows byte-identical to scan-sourced ones.
-    ``NaN``/``inf`` are not integral and pass through untouched, as do the
-    non-numeric Python types ``to_pylist`` can yield.
+    The same encoder emits non-finite values as the strings ``"NaN"``,
+    ``"Infinity"`` and ``"-Infinity"`` (verified against a live server), but
+    the floats stay floats here: history.jsonl feeds SDK replay, which must
+    re-log the numeric value, and the verification digest canonicalizes both
+    spellings to the same token. Other non-numeric Python types
+    ``to_pylist`` can yield pass through untouched.
 
     A key logged with more than one value type is exported as a struct whose
     fields are all named ``_type_<arrow type>``, with only the arm for that
@@ -1691,7 +1905,13 @@ def _adapt_parquet_value(value: Any) -> Any:
     if value is None or isinstance(value, str | int | bool):
         return value
     if isinstance(value, float):
-        return int(value) if value.is_integer() else value
+        if math.isnan(value) or math.isinf(value):
+            return value
+        # Go's encoder writes an integral float64 as an int only below 2^53;
+        # from 2^53 up it keeps the ``.0`` (verified: 9007199254740992.0).
+        if value.is_integer() and abs(value) < _GO_INT_FLOAT_LIMIT:
+            return int(value)
+        return value
     if isinstance(value, dict):
         if value and all(_is_multi_type_field(str(key)) for key in value):
             populated = next((val for val in value.values() if val is not None), None)
@@ -2236,7 +2456,9 @@ def _merge_scoped_export_manifest(
         # Counted inside the manifest lock so the last concurrent partition
         # pass to finish records the freshest index size (the index file is
         # atomically replaced, so an unlocked read is still a complete file).
-        index_count = len(_read_jsonl(bundle_root / RUNS_INDEX))
+        index_records = _read_jsonl(bundle_root / RUNS_INDEX)
+        index_count = len(index_records)
+        current["native_history_eligibility"] = summarize_native_eligibility(index_records)
         current["runs_exported"] = index_count
         current["runs_seen"] = index_count + len(merged_failed)
         current["last_export"] = pass_stats
@@ -2248,7 +2470,7 @@ def _merge_scoped_export_manifest(
 # The per-run files prune-runs deletes: everything bulky. metadata.json and
 # the per-run manifests are kept so metadata-only stages (import-lineage,
 # verify-lineage, repair-run-states) and metadata-level verify keep working.
-_RUN_PAYLOAD_FILES = ("history.jsonl", EVENTS_FNAME, CONSOLE_LOGS_FNAME)
+_RUN_PAYLOAD_FILES = ("history.jsonl", EVENTS_FNAME, CONSOLE_LOGS_FNAME, NATIVE_SPEC_FILE)
 
 
 def prune_run_payloads(
@@ -2518,6 +2740,11 @@ def _delete_run_payload(run_dir: Path, *, delete: bool = True) -> int:
             freed += path.stat().st_size
             if delete:
                 path.unlink()
+    native_dir = run_dir / NATIVE_PARTITION_DIR
+    if native_dir.exists():
+        freed += sum(item.stat().st_size for item in native_dir.rglob("*") if item.is_file())
+        if delete:
+            shutil.rmtree(native_dir)
     files_dir = run_dir / MEDIA_FILES_DIR
     if files_dir.exists():
         freed += sum(
@@ -2638,7 +2865,7 @@ def _import_run(
         if overlay_singletons:
             _restore_overlay_singletons(run, overlay_singletons)
 
-        history_path = _record_dir(bundle_root, record["bundle_path"]) / "history.jsonl"
+        history_path = ensure_history_jsonl(bundle_root, record)
         media_root = _record_dir(bundle_root, record["bundle_path"]) / MEDIA_FILES_DIR
         # Mode-matching replay: incremental tables are re-logged in their
         # native INCREMENTAL log mode by default so the target mirrors the
@@ -3021,7 +3248,7 @@ def _verify_run(
                     "run's partition for full content verification)"
                 )
     else:
-        history_path = run_dir / "history.jsonl"
+        history_path = ensure_history_jsonl(bundle_root, record)
         expected_normalized = (
             _normalize_history_row(
                 apply_source_stored_rows(

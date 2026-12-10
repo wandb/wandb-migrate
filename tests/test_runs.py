@@ -4882,3 +4882,128 @@ def test_verify_run_decodes_union_rows_before_deep_media(tmp_path, monkeypatch) 
     )
     assert captured["actual_history"][0]["m"] == 1
     assert captured["expected_history"][0]["m"] == 1
+@pytest.mark.parametrize("branch_point", [{"step": 7}, None])
+def test_export_run_warns_on_reported_fork_or_rewind(tmp_path, capsys, branch_point) -> None:
+    from wandb_migrate.runs import _export_run, RunExportOptions
+
+    class FakeExportRun:
+        id = "r1"
+        name = "run-1"
+        display_name = "run-1"
+        state = "finished"
+        created_at = "2026-09-01T00:00:00Z"
+        tags = []
+        notes = None
+        group = None
+        job_type = None
+        sweep_name = None
+        url = "http://test"
+        config = {"lr": 0.01}
+        summary_metrics = {}
+        _attrs = {"branchPoint": branch_point}
+
+        def scan_history(self, **kwargs):
+            return []
+
+        def logged_artifacts(self):
+            return []
+
+        def used_artifacts(self):
+            return []
+
+    record = _export_run(FakeExportRun(), tmp_path, RunExportOptions(history_import="native"))
+
+    err = capsys.readouterr().err
+    if branch_point:
+        assert record["native_history_eligibility"]["reason"] == "branch_point_reported"
+        assert record["native_history_eligibility"]["category"] == "fork_or_rewind"
+        assert "r1 reports a fork/rewind branch point" in err
+    else:
+        # Fork status that cannot be confirmed counts as forked (scenario 1).
+        assert record["native_history_eligibility"]["source_lineage"] == "unknown"
+        assert record["native_history_eligibility"]["reason"] == "fork_status_unknown"
+        assert "fork/rewind" not in err
+
+
+
+def test_export_run_skips_native_snapshots_by_default(monkeypatch, tmp_path) -> None:
+    from wandb_migrate import runs as runs_module
+    from wandb_migrate.runs import _export_run
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("SDK history import must not stage native snapshots")
+
+    monkeypatch.setattr(runs_module, "stage_native_snapshot", unexpected)
+
+    class FakeExportRun:
+        id = "r1"
+        name = "run-1"
+        display_name = "run-1"
+        state = "finished"
+        created_at = "2026-09-01T00:00:00Z"
+        tags = []
+        notes = None
+        group = None
+        job_type = None
+        sweep_name = None
+        url = "http://test"
+        config = {"lr": 0.01}
+        summary_metrics = {}
+        _attrs = {}
+
+        def scan_history(self, **kwargs):
+            return []
+
+        def logged_artifacts(self):
+            return []
+
+        def used_artifacts(self):
+            return []
+
+    record = _export_run(
+        FakeExportRun(), tmp_path, RunExportOptions(run_files="none")
+    )
+
+    assert record["native_history_eligibility"] == {
+        "status": "sdk_required",
+        "reason": "sdk_selected",
+        "category": "native_unavailable",
+    }
+    assert "native_history_snapshot_id" not in record
+    assert record["native_history_preparation"]["native_snapshot_seconds"] == 0
+
+
+
+def test_adapt_parquet_value_matches_scan_history_encoding() -> None:
+    """Parquet cells must read exactly as the server's history JSON does.
+
+    Verified against a live server: integral float64 comes back as an int,
+    and non-finite values come back as the strings ``"NaN"``,
+    ``"Infinity"`` and ``"-Infinity"``. Without this, a run whose history
+    holds a NaN digests differently from its own target readback and
+    verify-runs reports a false mismatch.
+    """
+    from wandb_migrate.runs import _adapt_parquet_value
+
+    assert _adapt_parquet_value(1.0) == 1 and isinstance(_adapt_parquet_value(1.0), int)
+    assert _adapt_parquet_value(1.5) == 1.5
+    # Go keeps the ".0" from 2^53 up, so the bundle must too.
+    assert _adapt_parquet_value(float(2**53 - 1)) == 2**53 - 1
+    big = _adapt_parquet_value(float(2**53))
+    assert big == 2**53 and isinstance(big, float)
+    # Non-finite values stay numeric: history.jsonl feeds SDK replay, which
+    # must re-log the float, not the API's string spelling. The digest's
+    # canonical form still matches the API's "NaN"/"Infinity" strings.
+    import math
+
+    assert math.isnan(_adapt_parquet_value(float("nan")))
+    assert _adapt_parquet_value(float("inf")) == float("inf")
+    assert _adapt_parquet_value(float("-inf")) == float("-inf")
+    mixed = _adapt_parquet_value({"a": [float("nan"), 2.0, "s"]})
+    assert math.isnan(mixed["a"][0]) and mixed["a"][1:] == [2, "s"]
+    assert _adapt_parquet_value({"_type_float64": float("inf"), "_type_utf8": None}) == float("inf")
+    assert _comparable_digest({"f": _adapt_parquet_value(float("nan"))}) == _comparable_digest(
+        {"f": "NaN"}
+    )
+
+

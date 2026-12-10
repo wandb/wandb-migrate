@@ -10,6 +10,17 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ## [Unreleased]
 
+### Added
+
+- Added `import-runs`, `migrate`, and `migrate-batch` `--history-import
+  {relog,parquet}` (default `relog`): with `parquet`, runs that carry a staged native
+  snapshot are copied through the target's version-two history import API when
+  it is available and within its limits; every other run uses relog. Native
+  submissions are tracked in `target/native_history_imports.json` with
+  idempotent resume semantics — a pending job resumes on rerun, `FAILED` jobs
+  report a repair action, and `relog` mode refuses a run whose native submission
+  is pending rather than replaying it.
+
 ### Changed
 
 - The native history HTTP client can follow Create continuation tokens to

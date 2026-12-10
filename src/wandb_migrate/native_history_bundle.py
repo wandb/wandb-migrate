@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from wandb_migrate.bundle_io import atomic_write_json
+from wandb_migrate.timing import phase
 from wandb_migrate.progress import emit
 from wandb_migrate.redaction import describe_exception
 from wandb_migrate.native_history_references import (
@@ -782,53 +783,57 @@ def finalize_native_snapshot(
     if any(record.get(key) for key in ("media_errors", "run_files", "run_files_errors")):
         return reject("unsupported_surfaces")
     try:
-        # Listed runs are lazy; load(force=True) would refetch only the
-        # lightweight fragment and drop config and summary.
-        reload_full = getattr(run, "load_full_data", None)
-        if callable(reload_full):
-            reload_full(force=True)
-        else:
-            run.load(force=True)
-        refreshed = getattr(run, "_attrs", {})
-        if isinstance(refreshed, dict) and isinstance(refreshed.get("branchPoint"), dict):
-            lineage = "branch_point_reported"
-            return reject("branch_point_reported")
-        after = latest_history_artifact(run)
-        if run.state != "finished" or after is None or after.id != staging.artifact.id:
-            return reject("source_changed")
-        if any(
-            getattr(run, key, None) != metadata.get(key) for key in ("notes", "group", "job_type")
-        ) or getattr(run, "sweep_name", None) != metadata.get("sweep"):
-            return reject("metadata_changed")
-        rawconfig = getattr(run, "rawconfig", None)
-        if not isinstance(rawconfig, dict):
-            return reject("raw_config_unavailable")
+        with phase("native_snapshot_recheck"):
+            # Listed runs are lazy; load(force=True) would refetch only the
+            # lightweight fragment and drop config and summary.
+            reload_full = getattr(run, "load_full_data", None)
+            if callable(reload_full):
+                reload_full(force=True)
+            else:
+                run.load(force=True)
+            refreshed = getattr(run, "_attrs", {})
+            if isinstance(refreshed, dict) and isinstance(refreshed.get("branchPoint"), dict):
+                lineage = "branch_point_reported"
+                return reject("branch_point_reported")
+            after = latest_history_artifact(run)
+            if run.state != "finished" or after is None or after.id != staging.artifact.id:
+                return reject("source_changed")
+            if any(
+                getattr(run, key, None) != metadata.get(key) for key in ("notes", "group", "job_type")
+            ) or getattr(run, "sweep_name", None) != metadata.get("sweep"):
+                return reject("metadata_changed")
+            rawconfig = getattr(run, "rawconfig", None)
+            if not isinstance(rawconfig, dict):
+                return reject("raw_config_unavailable")
 
-        def projected(value):
-            return value if include_internal else {
-                key: item for key, item in value.items() if not key.startswith("_")
-            }
+            def projected(value):
+                return value if include_internal else {
+                    key: item for key, item in value.items() if not key.startswith("_")
+                }
 
-        summary = dict(getattr(run, "summary_metrics", {}) or {})
-        if (
-            projected(rawconfig) != metadata["config"]
-            or projected(summary) != metadata["summary"]
-            or list(run.tags or []) != metadata["tags"]
-            or run.display_name != metadata.get("display_name")
-        ):
-            return reject("metadata_changed")
-        if value_has_reference(summary):
-            return reject("artifact_reference_in_summary")
-        # SDK replay's provenance keys ride the same config/summary surfaces.
-        if metadata.get("url") is not None:
-            summary.setdefault("wandb_migrate_source_project", metadata["url"])
+
+            summary = dict(getattr(run, "summary_metrics", {}) or {})
+            if (
+                projected(rawconfig) != metadata["config"]
+                or projected(summary) != metadata["summary"]
+                or list(run.tags or []) != metadata["tags"]
+                or run.display_name != metadata.get("display_name")
+            ):
+                return reject("metadata_changed")
+            if value_has_reference(summary):
+                return reject("artifact_reference_in_summary")
+            # SDK replay's provenance keys ride the config/summary surfaces.
+            if metadata.get("url") is not None:
+                summary.setdefault("wandb_migrate_source_project", metadata["url"])
+
         try:
-            manifest_path = run_dir / "media_manifest.json"
-            manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-            references = {
-                "files": referenced_files(run_dir, staging.media_paths, manifest),
-                "artifacts": stage_referenced_artifacts(run, staging.table_ids, run_dir),
-            }
+            with phase("native_reference_staging"):
+                manifest_path = run_dir / "media_manifest.json"
+                manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+                references = {
+                    "files": referenced_files(run_dir, staging.media_paths, manifest),
+                    "artifacts": stage_referenced_artifacts(run, staging.table_ids, run_dir),
+                }
         except IneligibleReferences as exc:
             return reject(exc.reason)
         keys_info_path = run_dir / PARTITION_DIR / KEYS_INFO_FILE

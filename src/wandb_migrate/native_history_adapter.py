@@ -162,6 +162,7 @@ def native_submission_info(bundle: Path, project: str, run_name: str) -> dict:
         }
     return {
         "history_import_path": "parquet",
+        "history_import_reason": entry.get("reason"),
         "native_history_job_id": entry.get("job_id"),
         "native_history_state": entry.get("state"),
     }

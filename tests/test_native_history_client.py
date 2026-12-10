@@ -283,6 +283,48 @@ def test_upload_recreates_after_missing_history_artifact(credentials, tmp_path):
     ]
 
 
+def test_reference_uploads_are_timed_as_native_references(credentials, tmp_path):
+    # Reference uploads run on pool threads where the timing ContextVar is
+    # unset, so their wall time is measured in the calling thread as
+    # native_references; partition/keys_info stay on native_upload.
+    from collections import Counter
+
+    from wandb_migrate import timing
+
+    payload = b"reference-bytes"
+    reference = tmp_path / "x.bin"
+    reference.write_bytes(payload)
+    keys = tmp_path / "keys_info.json"
+    keys.write_bytes(b"{}")
+    spec = {
+        "keys_info": {"size": 2, "sha256": hashlib.sha256(b"{}").hexdigest()},
+        "snapshot": {"partitions": []},
+    }
+    session = Session([Response()])
+    client = NativeHistoryClient("team/project", session=session)
+    declared = {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+
+    timer = {"seconds": Counter(), "calls": Counter()}
+    token = timing._active.set(timer)
+    try:
+        upload_staged_objects(
+            client,
+            1,
+            spec,
+            tmp_path,
+            keys,
+            selected={"keys_info.json"},
+            recreate=lambda: None,
+            references=[("files/x.bin", reference, declared)],
+        )
+    finally:
+        timing._active.reset(token)
+
+    assert timer["calls"]["native_references"] == 1
+    assert timer["seconds"]["native_references"] > 0
+    assert "native_upload" not in timer["calls"]
+
+
 def test_source_keys_info(credentials):
     keys_info = {"keys": {"_step": {"typeCounts": [{"type": "number", "count": 1}]}}, "lastStep": 0}
     session = Session(

@@ -130,6 +130,7 @@ wandb-migrate migrate [-h] [--out OUT]
                       [--run-filter-json RUN_FILTER_JSON]
                       [--source-http-timeout SECONDS]
                       [--export-retry-seconds SECONDS]
+                      [--history-import {sdk,native}]
                       [--history-page-size N]
                       [-n]
                       source target
@@ -318,6 +319,7 @@ wandb-migrate migrate-batch [-h] [--report REPORT]
                             [--run-filter-json RUN_FILTER_JSON]
                             [--source-http-timeout SECONDS]
                             [--export-retry-seconds SECONDS]
+                            [--history-import {sdk,native}]
                             [--history-page-size N]
                             [-n]
                             pairs_file
@@ -649,7 +651,6 @@ silently claiming omitted runs as successes.
 | `--include-internal-keys` | Also export W&B-internal keys (keys starting with `_`, such as `_runtime` and `_timestamp`) in config, summary, and history rows. Filtered out by default. `_step` is always kept regardless, because it is the log step the user chose with `run.log(..., step=N)`. |
 | `--media {none,all}` | Download run-file bytes for history/summary media (images, tables, HTML, audio, video, ...) into the bundle so `import-runs` can re-log them. Default: `all`. |
 | `--media-workers N` | Number of media files and `run_table` artifacts downloaded in parallel per run. Each in-flight download uses disk in a temp cache before moving into the bundle, so keep roughly N times the largest media file free. Default: `32`. |
-| `--history-import {sdk,native}` | `sdk` (default) stages nothing extra. `native` downloads each run's history artifact once; a run that passes the direct-copy checks gets its Parquet and the source's stored KeysInfo staged instead of `history.jsonl`, for a later native import. Runs with media, table, artifact-reference or other unsupported surfaces stay on SDK replay, and each run's path and fallback reason are counted in the manifest. |
 | `--history-source {auto,artifact,scan}` | Where history rows come from. `artifact` reads the run's `wandb-history` internal artifact — one bulk parquet download on the artifact-egress path instead of the server-throttled paginated scan — and fails the run when no history artifact exists. `scan` always uses `run.scan_history`. `auto` uses the artifact when the run logged one (finished/crashed runs do; running runs and older self-hosted backends may not) and its highest `_step` matches the run's `lastHistoryStep`, and falls back to the scan otherwise (no artifact, a snapshot missing its tail, or a source that does not report `lastHistoryStep`). `artifact` fails the run in those cases instead. Either way `history.jsonl` is byte-identical: integral parquet floats coerce to the ints the scan endpoint serves. Default: `auto`. |
 | `--history-import {sdk,native}` | `sdk` (default) stages nothing extra. `native` downloads each run's history artifact once; a run that passes the direct-copy checks gets its Parquet and the source's stored KeysInfo staged instead of `history.jsonl`, which `import-runs --history-import native` copies through the target's history import API. The four bookkeeping files are also staged separately, without affecting eligibility. Each run's path and fallback reason are counted in the manifest; see [native-history-import.md](native-history-import.md). |
 | `--system-events {none,all}` | Download exact system-metrics rows into `wandb-events.jsonl` so `import-runs` can replay them via filestream. Default: `all`. |
@@ -921,7 +922,6 @@ for the failure mode.
 | `bundle` | Bundle directory written by the export stage. |
 | `--target TARGET` | Override the target project ref recorded in the bundle, usually `entity/project`. |
 | `-n`, `--dry-run` | Preview only; do not write to W&B. Omitted means the runs are imported for real. |
-| `--history-import {sdk,native}` | `sdk` (default) replays every run's history through the SDK and never contacts the native history import API. `native` copies runs that have a native snapshot (export with `--history-import native`) through the target's version-two history import API when the target reports it available within its limits, and SDK-replays the rest. A run whose native submission is pending in `target/native_history_imports.json` must be resumed with `native`; `sdk` refuses it. |
 | `--yes` | Confirm destructive deletion. Required with `--replace-existing-runs` unless `--dry-run`. |
 | `--run-id RUN_ID` | Import only this source run id. Repeatable; omit for all runs. An ad-hoc id missing from the bundle index only warns (unlike `--run-ids-file`, where it is a hard error). |
 | `--run-ids-file RUN_IDS_FILE` | Import only the run ids listed in this file (one per line; blank lines and `#` comments ignored), e.g. a partition file written by `plan-run-partitions`. Unlike `--run-id`, an id missing from the bundle index is a hard error (export that partition first). Combines with `--run-id` and `--sweep`. |
@@ -1188,10 +1188,10 @@ compare canonically: Arrow-union cells the server returns for mixed-type
 columns decode to their member value, `NaN`/`Infinity`/`-Infinity` token
 spellings match real non-finite floats, and numbers compare at 15 significant
 digits with integral floats matching ints (so `4863104.0` equals `4863104`);
-values that differ within 15 significant digits still fail. Read-only.
-Native
+values that differ within 15 significant digits still fail. Native
 direct-copy runs also compare each staged bookkeeping file's size and
 SHA-256; SDK-replayed runs are excluded because replay regenerates those files.
+Read-only.
 If a run's only mismatch is `config.wandb_migrate_source_created_at missing`,
 **do not delete** it. Set that config field on the existing `target_id` to the
 report's `expected_source_created_at`, then re-run `verify-runs`. There is no

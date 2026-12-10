@@ -22,6 +22,7 @@ import requests
 from .pressure import parse_retry_after
 from .sdk_settings import application_headers
 from .source_reads import export_retry_delays, export_retry_seconds, retry_wait
+from wandb_migrate.timing import phase
 
 SOURCE_KEYS_INFO_VERSION = 1
 KEYS_INFO_UPLOAD = "keys_info.json"
@@ -571,11 +572,15 @@ def upload_staged_objects(
     if pending:
         from concurrent.futures import ThreadPoolExecutor
 
-        with ThreadPoolExecutor(max_workers=reference_workers) as pool:
-            for result in pool.map(
-                lambda item: put(client.upload_reference, job_id, *item), pending
-            ):
-                del result
+        # Timed in the calling thread: worker threads see a different timing
+        # ContextVar, so an inner timed_call records nothing for this block.
+        with phase("native_references"):
+            with ThreadPoolExecutor(max_workers=reference_workers) as pool:
+                for result in pool.map(
+                    lambda item: put(client.upload_reference, job_id, *item), pending
+                ):
+                    del result
+
 
 def main() -> None:
     """Submit or resume an internal native-only import, without SDK replay."""

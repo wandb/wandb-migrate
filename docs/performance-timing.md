@@ -68,3 +68,39 @@ Records append under a local filesystem lock, survive bundle payload pruning,
 and contain no row data, API credentials, or request URLs. Timing-write failures
 warn without changing the migration outcome. Abrupt process termination can
 prevent an in-progress run's timing record from being written.
+
+## History import path (`schema_version` 2)
+
+Every record also carries `history_import` (`null` when it could not be
+computed without failing the run, for example an export that errored):
+
+| Field | Meaning |
+| --- | --- |
+| `requested` | The `--history-import` value the run was invoked with (`native`, `sdk`, or `null`) |
+| `path` | `direct_copy` or `sdk_replay`; `null` on a failed export |
+| `reason` | The eligibility or ledger reason behind the path (for example `keys_info_matches_footers`, `unsupported_metadata`, `target_unavailable`, `sdk_selected`) |
+| `category` | The reason's fallback category |
+
+A run fell back only when `requested` is `native` and `path` is `sdk_replay`;
+`requested: "sdk"` with `reason: "sdk_selected"` means SDK replay was chosen,
+not a fallback.
+
+Semantics differ by stage: an **export** record's path is the *planned* path —
+import can still fall back (for example when the target lacks the history
+import API) — while an **import** record's path is what actually landed, read
+back from `target/native_history_imports.json`. The emit line prints the same
+path inline (`import phases consumer (success, 1.52s, direct_copy): ...`).
+The summary groups runs into three paths: `direct_copy`, `fell back to
+sdk_replay` (`requested` was `native`), with run counts and summed seconds
+plus run counts per fallback reason, and `sdk_replay by choice` (`requested`
+was `sdk` or unset), with run counts and summed seconds. Records written
+before `schema_version` 2 have no `history_import` field and are counted
+under path `unknown`.
+
+## Sharing timings with W&B
+
+When reporting a slow migration or unexpected fallbacks, send only
+`BUNDLE/timings/runs.jsonl`. It contains run IDs, entity and project names,
+durations, and the history-import path and reason — but no row data, config
+or summary values, credentials, or request URLs. Never send the rest of the
+bundle; see [docs/security.md](security.md) for what bundle payloads contain.

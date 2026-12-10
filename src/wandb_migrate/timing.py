@@ -64,8 +64,10 @@ def profile_run(stage: str):
             started_at = datetime.now(timezone.utc).isoformat()
             start = time.perf_counter()
             status, error_type = "success", None
+            result = None
             try:
-                return function(*args, **kwargs)
+                result = function(*args, **kwargs)
+                return result
             except BaseException as exc:
                 status, error_type = "error", type(exc).__name__
                 raise
@@ -74,11 +76,17 @@ def profile_run(stage: str):
                 _active.reset(token)
                 seconds = dict(timer["seconds"])
                 seconds["other"] = max(0.0, duration - sum(seconds.values()))
+                try:
+                    history_import = _history_import_info(stage, bound, result)
+                except (OSError, KeyError, AttributeError, TypeError, ValueError, RuntimeError):
+                    # Diagnostic detail, never a reason to fail the run.
+                    history_import = None
                 record = {
-                    "schema_version": 1, "stage": stage, "run_id": run_id,
+                    "schema_version": 2, "stage": stage, "run_id": run_id,
                     "target_project": bound["target"].path if stage == "import" else None,
                     "started_at": started_at, "pid": os.getpid(),
                     "status": status, "error_type": error_type,
+                    "history_import": history_import,
                     "duration_seconds": duration,
                     "phases_seconds": seconds, "phase_calls": dict(timer["calls"]),
                 }
@@ -89,12 +97,77 @@ def profile_run(stage: str):
                             handle.write(json.dumps(record, sort_keys=True) + "\n")
                     detail = ", ".join(f"{k}={v:.2f}s" for k, v in sorted(
                         seconds.items(), key=lambda item: -item[1]))
-                    emit(f"{stage} phases {run_id} ({status}, {duration:.2f}s): {detail}")
+                    emit(
+                        f"{stage} phases {run_id} ({status}, {duration:.2f}s"
+                        f"{_history_import_note(history_import)}): {detail}"
+                    )
                 except Exception:
                     # A diagnostic write must not turn an accepted import into a failed run.
                     emit(f"Warning: could not save {stage} phase timings for {run_id}")
         return wrapped
     return decorate
+
+
+def _history_import_info(stage: str, bound: dict, result: Any) -> dict | None:
+    """Which history-import path a run took and why; ledger/record reads only.
+
+    Local imports: native_history_adapter imports this module, so importing it
+    here at module scope would be circular. Makes no network requests.
+    """
+    from wandb_migrate.native_history_adapter import native_submission_info
+    from wandb_migrate.native_history_bundle import reason_category
+
+    if stage == "export":
+        requested = getattr(bound.get("options"), "history_import", None)
+        if not isinstance(result, dict):
+            # The export raised; there is no eligibility decision to report.
+            return None
+        eligibility = result.get("native_history_eligibility") or {}
+        reason = eligibility.get("reason")
+        # The export-time decision is the planned path; import can still fall
+        # back (for example when the target lacks the history import API).
+        return {
+            "requested": requested,
+            "path": "direct_copy" if eligibility.get("status") == "native_candidate" else "sdk_replay",
+            "reason": reason,
+            "category": eligibility.get("category") or reason_category(reason),
+        }
+    record = bound["record"]
+    requested = bound.get("history_import")
+    lookup_id = bound.get("target_run_id") or record["id"]
+    info = native_submission_info(
+        Path(bound["bundle_root"]), bound["target"].path, lookup_id
+    )
+    if info.get("history_import_path") == "direct_copy":
+        reason = info.get("history_import_reason")
+        return {
+            "requested": requested,
+            "path": "direct_copy",
+            "reason": reason,
+            "category": reason_category(reason),
+        }
+    if info:
+        reason = info.get("history_import_reason")
+    else:
+        eligibility = record.get("native_history_eligibility") or {}
+        reason = eligibility.get("reason")
+        if reason is None and requested == "sdk":
+            reason = "sdk_selected"
+    return {
+        "requested": requested,
+        "path": "sdk_replay",
+        "reason": reason,
+        "category": reason_category(reason),
+    }
+
+
+def _history_import_note(history_import: dict | None) -> str:
+    if history_import is None:
+        return ""
+    path = history_import["path"]
+    if path == "sdk_replay" and history_import.get("reason"):
+        return f", sdk_replay: {history_import['reason']}"
+    return f", {path}"
 
 
 def main():
@@ -106,10 +179,28 @@ def main():
         for line in handle:
             row = json.loads(line)
             key = (row["stage"], row.get("target_project"))
-            group = groups.setdefault(key, {"seconds": Counter(), "statuses": Counter(), "total": 0.0})
+            group = groups.setdefault(key, {
+                "seconds": Counter(), "statuses": Counter(), "total": 0.0,
+                "path_runs": Counter(), "path_seconds": Counter(),
+                "fallback_reasons": Counter(),
+            })
             group["seconds"].update(row["phases_seconds"])
             group["statuses"][row["status"]] += 1
             group["total"] += row["duration_seconds"]
+            # Records written before schema_version 2 carry no field.
+            history_import = row.get("history_import") or {}
+            path = history_import.get("path")
+            if path == "direct_copy":
+                label = "direct_copy"
+            elif path == "sdk_replay" and history_import.get("requested") == "native":
+                label = "fell back to sdk_replay"
+                group["fallback_reasons"][history_import.get("reason") or "unknown"] += 1
+            elif path == "sdk_replay":
+                label = "sdk_replay by choice"
+            else:
+                label = "unknown"
+            group["path_runs"][label] += 1
+            group["path_seconds"][label] += row["duration_seconds"]
     print("Summed run elapsed time, not parallel job wall time or network-only time.")
     print("Includes every recorded invocation, including failures and reruns; export includes retry waits.")
     for (stage, target), group in sorted(groups.items()):
@@ -117,6 +208,14 @@ def main():
         print(f"\n{stage} {target or ''}: {dict(group['statuses'])}; {total:.2f}s")
         for name, seconds in group["seconds"].most_common():
             print(f"  {name:30s} {seconds:10.2f}s {100 * seconds / total if total else 0:6.1f}%")
+        print("  history import paths (export records plan, import records landed):")
+        for label in ("direct_copy", "fell back to sdk_replay", "sdk_replay by choice", "unknown"):
+            if label not in group["path_runs"]:
+                continue
+            print(f"    {label:28s} {group['path_runs'][label]:3d} run(s) {group['path_seconds'][label]:10.2f}s")
+            if label == "fell back to sdk_replay":
+                for reason, count in sorted(group["fallback_reasons"].items()):
+                    print(f"      {reason:26s} {count:3d} run(s)")
 
 
 if __name__ == "__main__":

@@ -276,6 +276,21 @@ def ensure_wandb_marker(line: str) -> str:
     return json.dumps(row, separators=(",", ":"))
 
 
+def _prepare_event_line(line: str) -> str:
+    """Replay measured fields, omitting null padding from compacted reads.
+
+    System-event columns are flattened. A null is an absent measurement;
+    replaying it can erase the latest numeric value used by the destination
+    to select columns for compaction. Keep rows, timestamps, zeros and
+    duplicate measurements intact. This does not apply to run history.
+    """
+    row = json.loads(line)
+    sparse = {k: v for k, v in row.items() if v is not None or k.startswith("_")}
+    if len(sparse) != len(row):
+        line = json.dumps(sparse, separators=(",", ":"))
+    return ensure_wandb_marker(line)
+
+
 def gql_events_line_count(api: wandb.Api, run_ref: RunRef) -> int:
     run = api.run(run_ref.path)
     return _gql_events_line_count_for_exec(run, run_ref)
@@ -381,7 +396,7 @@ def upload_event_lines(
     post_finish: bool = True,
     exitcode: int = 0,
 ) -> int:
-    prepared = [ensure_wandb_marker(line) for line in lines]
+    prepared = [_prepare_event_line(line) for line in lines]
     offset = 0
     try:
         for i in range(0, len(prepared), batch_size):

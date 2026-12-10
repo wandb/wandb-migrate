@@ -45,6 +45,8 @@ source of truth for the current counts; this page doesn't copy them.
 | `missing-provenance-destructive-repair` | #77 review: an older import missing only source-date metadata received delete/recreate guidance | this change; classify the missing field separately and preserve those run identities | identity-mapping |
 | `source-run-created-at-not-preserved` | field report: original run creation time existed only in the export bundle | this change; retained as verified destination config metadata | silent-loss |
 | `artifact-version-gaps` | field report: skipped versions after gaps | #61 | identity-mapping |
+| `system-event-null-padding-compaction-loss` | large-run direct-copy test: null padding erased numeric columns during compaction | this change | server-semantics |
+| `repeat-migration-overwrites-provenance` | large-run direct-copy test: SDK fallback replaced the original source marker | this change | identity-mapping |
 | `import-artifacts-exit-0` | field report | #61 | false-success |
 | `filestream-429-abort` | field report | #58, #60 | retry-bypass |
 | `partial-replay-leaves-run-crashed` | field report | #60 | server-semantics |

@@ -4,7 +4,7 @@ This page is the honest accounting of what `wandb-migrate` cannot do, why, and w
 
 ## What "parity" means here
 
-`wandb-migrate` verifies a migration by comparing the target project against the local export bundle, surface by surface: `verify-runs`, `verify-artifacts`, `verify-lineage`, `verify-reports`, and `verify-sweeps` each write a JSON report, and `audit` combines every report that is present into a single verdict. `audit` exits `0` only when every present report proves parity. Otherwise it writes the unresolved blocker categories to its output and exits `1`, classifying each blocker as one of:
+`wandb-migrate` verifies a migration by comparing the target project against the local export bundle. `audit` combines the available verifier reports into a single verdict. See the [audit exit codes](commands.md#audit-exit-codes). The audit classifies each blocker as follows.
 
 - **`pipeline_actionable`** — the mismatch can be fixed by re-running pipeline stages: re-export the affected runs or artifacts, re-import them (typically with `import-runs --replace-existing-runs --yes` scoped to the failing ids — that flag deletes the selected target runs, so a real run requires `--yes`), and re-verify. See [troubleshooting.md](troubleshooting.md) for the repair loops.
 - **`server_enforced`** — the W&B server does not expose any way, under customer credentials, to replicate the source state on the target. No pipeline rerun will clear these. They are documented below so you can decide whether they matter for your project.
@@ -17,7 +17,7 @@ These cannot be fixed by this tool. They are surfaced by `audit` as `server_enfo
 
 ### Crashed run state cannot be replayed
 
-**What you will observe.** A source run whose public state is `crashed` lands on the target as `finished` (or `failed`) — with all of its data (history, media, logs, artifacts, lineage) intact. `export-runs` and `import-runs` print a note listing the affected run ids so this is visible before the end of the pipeline; `verify-runs` reports the state divergence under `unsupported_state_run_ids` without failing those runs; and `audit` records it as a `server_enforced` blocker (exit `1`, because exact parity is genuinely not met). When such blockers are the only thing left, `migrate` states in its final message that the migration is complete and nothing further is repairable.
+**What you will observe.** A source run with the state `crashed` lands on the target as `finished` or `failed` with its history, media, logs, artifacts, and lineage intact. `export-runs` and `import-runs` list the affected run IDs, `verify-runs` reports the state difference under `unsupported_state_run_ids`, and `audit` records it as a `server_enforced` blocker. When only server-enforced blockers remain, `audit`, `verify-project`, and `migrate --verify` exit `3`.
 
 **Why.** The W&B SDK's exit-code path on `run.finish()` maps only to `finished`, `failed`, or `killed` — never `crashed`. No confirmed path under customer credentials sets a run's public state to `crashed`: the SDK finish exit codes, the explicit state mutations (`upsertBucket`, `updateRunState`), and direct filestream close payloads were all probed without producing it.
 

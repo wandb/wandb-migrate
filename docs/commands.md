@@ -224,12 +224,8 @@ and the specific repair — for example the scoped
 After the repair, re-running the same `migrate` command resumes: every
 underlying stage is rerun-safe, imports converge or skip already-landed work,
 and completed partitions are skipped outright (below). Without `--verify`,
-exit `0` means the import completed. With `--verify`, exit `0` means the
-final audit proved exact parity; a non-exact audit exits `1` with its
-blockers classified `pipeline_actionable` vs `server_enforced`. When only
-server-enforced blockers remain (for example crashed-state runs), the final
-message states plainly that the migration is complete and nothing further is
-repairable — the exit code stays `1` because exact parity is not met.
+exit `0` means the import completed. With `--verify`, the final result uses
+the [audit exit codes](#audit-exit-codes). A stage failure exits `1`.
 
 **Partitioned mode.** `--partition-size N` moves the run surface partition by
 partition, automating [partitioned-migration.md](partitioned-migration.md):
@@ -356,16 +352,15 @@ project-only default would collide on) stay distinct within one batch.
 `<pairs-file-name>.report.json` next to the pairs file; `--report` overrides)
 records each pair's outcome and is rewritten atomically after every attempt,
 so an interrupted batch keeps its completed projects. Re-running the same
-`migrate-batch` command skips pairs the report records `imported` (the
-default, verification skipped) or `ok` (audited under `--verify`) and retries
-only the failures. To force a completed pair through again, run `migrate` for
+`migrate-batch` command skips pairs recorded as `imported`, `ok`, or
+`complete_with_limitations`. To force a completed pair through again, run `migrate` for
 it directly or remove its entry from the report.
 
 **Failure.** A failing project never stops the batch: projects are
 independent, every pair is attempted, and each failure prints `migrate`'s own
-per-stage repair. The batch prints a per-project summary and exits `1` when
-any pair failed; exit `0` means every pair is imported (or recorded ok when
-`--verify` is passed). Like `migrate`, it never uses the destructive repair
+per-stage repair. The batch prints a per-project summary and exits `1` if any
+pair failed. It exits `3` if at least one pair completed with only server-enforced
+limitations and no pair failed. It exits `0` otherwise. Like `migrate`, it never uses the destructive repair
 flags — the individual commands remain the repair building blocks, applied
 per project against that pair's bundle.
 
@@ -1122,7 +1117,7 @@ after a note.
 | `--include-internal-keys` | Include internal wandb summary keys in run verification. |
 | `--include-internal-artifact-types` | Include internal artifact types in artifact verification. |
 
-**Outputs:** prints per-surface verifier summaries and audit summary JSON. Exits `0` on exact parity, `1` if blockers or mismatches are found.
+**Outputs:** prints per-surface verifier summaries and audit summary JSON. See the [audit exit codes](#audit-exit-codes).
 
 ### verify-batch
 
@@ -1136,7 +1131,7 @@ wandb-migrate verify-batch [-h] [--report REPORT]
                            pairs_file
 ```
 
-Runs `verify-project` sequentially for each source/target project pair listed in a pairs file, updating the batch report JSON. Pairs already recorded `ok` are skipped. `--concurrency N` sets partition worker concurrency within each project.
+Runs `verify-project` sequentially for each source/target project pair listed in a pairs file, updating the batch report JSON. It skips pairs recorded as `ok` or `complete_with_limitations`. `--concurrency N` sets partition worker concurrency within each project.
 
 **Credentials:** target instance (`WANDB_BASE_URL`/`WANDB_API_KEY` or `WANDB_DST_*`).
 
@@ -1152,7 +1147,7 @@ Runs `verify-project` sequentially for each source/target project pair listed in
 | `--include-internal-keys` | Include internal summary keys. |
 | `--include-internal-artifact-types` | Include internal artifact types. |
 
-**Outputs:** prints each pair's verification and final batch summary JSON. Exits `0` if all pairs verify ok, `1` otherwise.
+**Outputs:** prints each pair's verification and final batch summary JSON. The command exits `1` if any pair fails. It exits `3` if at least one pair verifies with only server-enforced limitations and no pair fails. It exits `0` otherwise.
 
 ### verify-runs
 
@@ -1480,12 +1475,9 @@ wandb-migrate audit [-h] [--run-report RUN_REPORT]
 Combines the run, artifact, artifact-lineage, report, and sweep verifier
 reports into a single exact-parity verdict — the final gate of the pipeline.
 Each surface is optional and consumed when its report is present, so a bundle
-that only migrated one surface audits cleanly. It exits `0` only when every
-present report proves parity; otherwise it writes the unresolved blocker
-categories, classifies each as `pipeline_actionable` (fixable by re-running or
-extending a pipeline stage) or `server_enforced` (the target server generates
-or forbids the value, so exact parity is impossible — see
-[limitations.md](limitations.md)), and exits `1`.
+can audit the surfaces it migrated. The audit classifies each blocker as
+`pipeline_actionable` or `server_enforced`. See [Limitations](limitations.md)
+for what each category means.
 
 **Credentials:** none (local-only).
 
@@ -1499,12 +1491,19 @@ or forbids the value, so exact parity is impossible — see
 | `--sweeps-report SWEEPS_REPORT` | Sweep verifier report. Defaults to `bundle/target/sweep_verification.json` when present. |
 | `--out OUT` | Write the full audit JSON (verdict, blockers, classifications) to this path. The summary is printed to stdout either way. |
 
-**Outputs:** the audit verdict (summary printed to stdout; full JSON to
-`--out` when given). Exit `0` only when every present report proves parity,
-`1` otherwise. Note that the defaults are the project-wide report paths: a
+**Outputs:** the audit verdict (summary printed to stdout and full JSON to
+`--out` when given). The default inputs are project-wide reports. A
 partition-scoped `verify-runs` writes to an explicit `--out` precisely so it
 never overwrites `target/verification.json`, so run an unscoped `verify-runs`
 (or pass `--run-report` explicitly) before auditing a partitioned migration.
+
+#### Audit exit codes
+
+| Exit code | `summary.verdict` | Outcome |
+| --- | --- | --- |
+| `0` | `exact` | Every verifier report that the audit read proves parity. |
+| `1` | `actionable` | The audit found an actionable problem to investigate. |
+| `3` | `server_enforced_only` | Only server-enforced limitations remain. The pipeline can't repair them. |
 
 **See also:** [`verify-runs`](#verify-runs),
 [`verify-artifacts`](#verify-artifacts), [`verify-lineage`](#verify-lineage),

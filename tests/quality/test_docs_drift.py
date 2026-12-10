@@ -14,6 +14,12 @@ from pathlib import Path
 
 import pytest
 
+from wandb_migrate.audit import (
+    VERDICT_ACTIONABLE,
+    VERDICT_EXACT,
+    VERDICT_SERVER_ENFORCED_ONLY,
+    audit_exit_code,
+)
 from wandb_migrate.cli import long_flags, subcommand_parsers
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +38,19 @@ DOCUMENTED_ELSEWHERE = {
 def _commands_md_sections() -> dict[str, str]:
     text = COMMANDS_MD.read_text()
     return dict(re.findall(r"^### (\S+)\n(.*?)(?=^### |\Z)", text, re.S | re.M))
+
+
+def test_audit_reference_matches_exit_codes() -> None:
+    audit_section = _commands_md_sections()["audit"]
+    documented = {
+        verdict: int(code)
+        for code, verdict in re.findall(r"^\| `(\d+)` \| `(\w+)` \|", audit_section, re.M)
+    }
+    expected = {
+        verdict: audit_exit_code({"summary": {"verdict": verdict}})
+        for verdict in (VERDICT_EXACT, VERDICT_SERVER_ENFORCED_ONLY, VERDICT_ACTIONABLE)
+    }
+    assert documented == expected
 
 
 SUBCOMMANDS = subcommand_parsers()

@@ -46,6 +46,11 @@ from wandb_migrate.models import (
 # recorded in target/mapping.json; every lineage lookup/replay must follow
 # that rename or it would chase the deleted source id.
 from wandb_migrate.runs import _read_unique_run_records, _target_run_ids
+from wandb_migrate.native_history_adapter import native_submission_info
+from wandb_migrate.run_bookkeeping import (
+    BOOKKEEPING_FILES_MANIFEST,
+    upload_bookkeeping_files,
+)
 
 
 ARTIFACTS_INDEX = "artifacts/index.jsonl"
@@ -608,6 +613,7 @@ class ArtifactLineageImporter:
                 {
                     "id": run_id,
                     "target_id": run_renames.get(run_id, run_id),
+                    "bundle_path": record["bundle_path"],
                     "state": metadata.get("state"),
                     "use_refs": use_refs,
                     "log_refs": log_refs,
@@ -651,6 +657,19 @@ class ArtifactLineageImporter:
                     plan["log_refs"],
                     source_state=plan["state"],
                 )
+                # The lineage resume session regenerates config.yaml and
+                # wandb-metadata.json, replacing the source bytes a native
+                # direct-copy import preserved; re-upload them so the source
+                # versions remain the run's last write.
+                run_dir = _record_dir(bundle_root, plan["bundle_path"])
+                if (
+                    native_submission_info(
+                        bundle_root, target.path, plan["target_id"]
+                    ).get("history_import_path")
+                    == "direct_copy"
+                    and (run_dir / BOOKKEEPING_FILES_MANIFEST).exists()
+                ):
+                    upload_bookkeeping_files(run_dir, target.path, plan["target_id"])
                 plan["applied"] = True
                 ledger.append(
                     LedgerEvent(
@@ -1446,6 +1465,20 @@ def _import_artifact(
         raise
     else:
         run.finish(exit_code=0 if ephemeral_import_run else terminal_exit_code(source_state))
+        # The resume session regenerates the run's bookkeeping files,
+        # replacing the source bytes a native direct-copy import preserved;
+        # re-upload them so the source versions remain the run's last write.
+        source_run_id = logged_by.get("id")
+        if not ephemeral_import_run and source_run_id:
+            run_dir = _record_dir(bundle_root, f"runs/{source_run_id}")
+            if (
+                native_submission_info(
+                    bundle_root, target.path, import_run_id
+                ).get("history_import_path")
+                == "direct_copy"
+                and (run_dir / BOOKKEEPING_FILES_MANIFEST).exists()
+            ):
+                upload_bookkeeping_files(run_dir, target.path, import_run_id)
     context.collections.invalidate(record)
     # Record the version the server actually assigned, never the source
     # number: reading back source vN after a deleted-version gap fails.

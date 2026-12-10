@@ -34,7 +34,13 @@ from __future__ import annotations
 import math
 import os
 import random
-from typing import Any
+import time
+from collections.abc import Callable
+from typing import Any, TypeVar
+
+from wandb_migrate.pressure import server_pressure_from_exception
+
+T = TypeVar("T")
 
 # -- per-request client deadline ------------------------------------------
 
@@ -234,3 +240,24 @@ def retry_wait(retry_after: float | None, backoff: float | None) -> float | None
     if retry_after is None:
         return floor
     return max(retry_after, floor)
+
+
+def retry_source_read(read: Callable[[], T]) -> T:
+    """Retry one source read on the shared bounded export schedule."""
+    budget = export_retry_seconds()
+    deadline = time.monotonic() + budget
+    delays = iter(export_retry_delays(budget))
+    while True:
+        try:
+            return read()
+        except Exception as exc:
+            if not is_retryable_source_error(exc):
+                raise
+            pressure = server_pressure_from_exception(exc)
+            wait = retry_wait(
+                pressure.retry_after if pressure is not None else None,
+                next(delays, None),
+            )
+            if wait is None or time.monotonic() + wait > deadline:
+                raise
+            time.sleep(wait)

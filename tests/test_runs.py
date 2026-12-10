@@ -3561,6 +3561,21 @@ def test_prune_runs_rejects_report_from_before_sweep_recreate(tmp_path) -> None:
         )
 
 
+def test_prune_deletes_bookkeeping_files_payload(tmp_path) -> None:
+    from wandb_migrate.runs import _delete_run_payload
+
+    run_dir = tmp_path / "run"
+    bookkeeping_dir = run_dir / "bookkeeping_files"
+    bookkeeping_dir.mkdir(parents=True)
+    payload = bookkeeping_dir / "requirements.txt"
+    payload.write_bytes(b"numpy==1.0\n")
+
+    freed = _delete_run_payload(run_dir)
+
+    assert freed == len(b"numpy==1.0\n")
+    assert not bookkeeping_dir.exists()
+
+
 def test_prune_runs_deletes_payloads_keeps_metadata_and_marks_index(tmp_path) -> None:
     bundle = _write_run_bundle(tmp_path, history=[{"_step": 0, "loss": 1.0}], summary={})
     run_dir = bundle / "runs" / "r1"
@@ -4599,6 +4614,9 @@ def test_native_media_metadata_fails_verify_until_repaired(tmp_path, monkeypatch
     bundle = _write_run_bundle(tmp_path, history=[{"x": 1}], summary={})
     _mark_native_index_record(bundle)
     run_dir = bundle / "runs/r1"
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps({"downloaded": 0, "errors": 0, "files": []})
+    )
     (run_dir / "native_history_spec.json").write_text(json.dumps({"references": {"files": [{
         "path": "media/audio/clip.wav", "size": 4,
         "md5": "8d777f385d3dfec8815d20f7496026dc",
@@ -4630,6 +4648,9 @@ def test_native_media_metadata_fails_verify_until_repaired(tmp_path, monkeypatch
 def test_native_media_verification_reports_missing_or_pruned_spec(tmp_path, monkeypatch, spec_state):
     bundle = _write_run_bundle(tmp_path, history=[{"x": 1}], summary={})
     _mark_native_index_record(bundle)
+    (bundle / "runs/r1/bookkeeping_files_manifest.json").write_text(
+        json.dumps({"downloaded": 0, "errors": 0, "files": []})
+    )
     monkeypatch.setattr("wandb_migrate.runs.native_submission_info",
                         lambda *args: {"history_import_path": "direct_copy"})
     if spec_state == "no_references":
@@ -5293,6 +5314,91 @@ def test_export_refuses_pinned_source_without_its_snapshot(tmp_path) -> None:
         _export_run(SourceRun(), bundle, RunExportOptions())
 
 
+def test_export_stages_bookkeeping_files_separately_and_retries_source_reads(
+    monkeypatch, tmp_path
+) -> None:
+    import hashlib
+
+    from wandb_migrate.runs import _export_run
+
+    monkeypatch.setenv(EXPORT_RETRY_ENV_VAR, "2")
+    monkeypatch.setattr("wandb_migrate.runs.time.sleep", lambda *_args: None)
+    payloads = {
+        "config.yaml": b"config",
+        "requirements.txt": b"requirements",
+        "wandb-metadata.json": b'{"metadata":true}',
+        "wandb-summary.json": b'{"summary":true}',
+    }
+
+    class SourceFile:
+        def __init__(self, name: str, payload: bytes) -> None:
+            self.name = name
+            self.payload = payload
+            self.attempts = 0
+            self.size = len(payload)
+
+        def download(self, root: str, replace: bool = True) -> None:
+            self.attempts += 1
+            if self.name == "requirements.txt" and self.attempts == 1:
+                raise TimeoutError("temporary source read failure")
+            path = Path(root) / self.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.payload)
+
+    files = [SourceFile(name, payload) for name, payload in payloads.items()]
+
+    class FakeExportRun:
+        id = "r1"
+        name = "run-1"
+        display_name = "run-1"
+        state = "finished"
+        created_at = "2026-09-01T00:00:00Z"
+        tags = []
+        notes = None
+        group = None
+        job_type = None
+        sweep_name = None
+        url = "http://test"
+        config = {}
+        summary_metrics = {}
+        _attrs = {}
+
+        def scan_history(self, **kwargs):
+            return []
+
+        def logged_artifacts(self):
+            return []
+
+        def used_artifacts(self):
+            return []
+
+        def files(self):
+            return files
+
+    record = _export_run(FakeExportRun(), tmp_path, RunExportOptions())
+    run_dir = tmp_path / "runs" / "r1"
+    manifest = json.loads((run_dir / "bookkeeping_files_manifest.json").read_text())
+
+    assert record["run_files"] == 0
+    assert record["run_files_errors"] == 0
+    assert manifest["errors"] == 0
+    assert manifest["downloaded"] == 4
+    assert {item["name"]: item for item in manifest["files"]} == {
+        name: {
+            "name": name,
+            "size": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
+        for name, payload in payloads.items()
+    }
+    assert all(
+        (run_dir / "bookkeeping_files" / name).read_bytes() == payload
+        for name, payload in payloads.items()
+    )
+    assert next(file for file in files if file.name == "requirements.txt").attempts == 2
+
+
+
 def test_record_history_import_paths_merges_into_manifest(tmp_path) -> None:
     from wandb_migrate import native_history_adapter as adapter
     from wandb_migrate import runs
@@ -5489,7 +5595,6 @@ def test_unscoped_export_preserves_index_for_pinned_native(tmp_path) -> None:
             }
         )
     )
-
     class SingleRunApi:
         def runs(self, path, filters=None, order=None, per_page=100):
             return [SimpleNamespace(id="r1", name="train")]
@@ -5509,3 +5614,861 @@ def test_unscoped_export_preserves_index_for_pinned_native(tmp_path) -> None:
     assert written["id"] == "r1"
     assert written["native_history_spec_digest"] == record["native_history_spec_digest"]
     assert not (out / "runs" / "index.previous.jsonl").exists()
+
+
+def test_bookkeeping_export_errors_are_recorded_without_aborting(
+    monkeypatch, tmp_path
+) -> None:
+    from wandb_migrate.runs import _export_run
+
+    monkeypatch.setenv(EXPORT_RETRY_ENV_VAR, "0")
+
+    class SourceFile:
+        name = "wandb-summary.json"
+
+        def download(self, root: str, replace: bool = True) -> None:
+            raise TimeoutError("source read unavailable")
+
+    class FakeExportRun:
+        id = "r1"
+        name = "run-1"
+        display_name = "run-1"
+        state = "finished"
+        created_at = "2026-09-01T00:00:00Z"
+        tags = []
+        notes = None
+        group = None
+        job_type = None
+        sweep_name = None
+        url = "http://test"
+        config = {}
+        summary_metrics = {}
+
+        def scan_history(self, **kwargs):
+            return []
+
+        def logged_artifacts(self):
+            return []
+
+        def used_artifacts(self):
+            return []
+
+        def files(self):
+            return [SourceFile()]
+
+    record = _export_run(FakeExportRun(), tmp_path, RunExportOptions())
+    manifest = json.loads(
+        (tmp_path / "runs" / "r1" / "bookkeeping_files_manifest.json").read_text()
+    )
+
+    assert record["id"] == "r1"
+    assert manifest["errors"] == 1
+    assert manifest["error_details"] == [
+        {"name": "wandb-summary.json", "error": "source read unavailable"}
+    ]
+
+
+def test_bookkeeping_file_listing_errors_are_recorded_without_aborting(
+    monkeypatch, tmp_path
+) -> None:
+    from wandb_migrate.runs import _export_run
+
+    monkeypatch.setenv(EXPORT_RETRY_ENV_VAR, "0")
+
+    class FakeExportRun:
+        id = "r1"
+        name = "run-1"
+        display_name = "run-1"
+        state = "finished"
+        created_at = "2026-09-01T00:00:00Z"
+        tags = []
+        notes = None
+        group = None
+        job_type = None
+        sweep_name = None
+        url = "http://test"
+        config = {}
+        summary_metrics = {}
+
+        def scan_history(self, **kwargs):
+            return []
+
+        def logged_artifacts(self):
+            return []
+
+        def used_artifacts(self):
+            return []
+
+        def files(self):
+            raise TimeoutError("source listing unavailable")
+
+    record = _export_run(
+        FakeExportRun(), tmp_path, RunExportOptions(run_files="none")
+    )
+    manifest = json.loads(
+        (tmp_path / "runs" / "r1" / "bookkeeping_files_manifest.json").read_text()
+    )
+
+    assert record["run_files_errors"] == 0
+    assert manifest["errors"] == 1
+    assert manifest["error_details"] == [
+        {"name": "<file listing>", "error": "source listing unavailable"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("target_payload", "target_present", "expected_ok", "expected_message"),
+    [
+        (b"source", True, True, None),
+        (None, False, False, "bookkeeping file missing"),
+        (b"target", True, False, "bookkeeping file SHA-256 differs"),
+        (b"longer target", True, False, "bookkeeping file size differs"),
+    ],
+)
+def test_verify_native_bookkeeping_files_checks_target_bytes(
+    monkeypatch,
+    tmp_path,
+    target_payload,
+    target_present,
+    expected_ok,
+    expected_message,
+) -> None:
+    import hashlib
+
+    bundle = _write_run_bundle(tmp_path, history=[], summary={})
+    run_dir = bundle / "runs" / "r1"
+    (run_dir / "native_history_spec.json").write_text("{}")
+    bookkeeping_dir = run_dir / "bookkeeping_files"
+    bookkeeping_dir.mkdir()
+    source_payload = b"source"
+    (bookkeeping_dir / "requirements.txt").write_bytes(source_payload)
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "downloaded": 1,
+                "errors": 0,
+                "files": [
+                    {
+                        "name": "requirements.txt",
+                        "size": len(source_payload),
+                        "sha256": hashlib.sha256(source_payload).hexdigest(),
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "wandb_migrate.runs.native_submission_info",
+        lambda *args: {"history_import_path": "direct_copy"},
+    )
+
+    target_run = FakeTargetRun()
+    if target_present:
+        payload = target_payload
+
+        class TargetFile:
+            name = "requirements.txt"
+            size = len(payload)
+
+            def download(self, root: str, replace: bool = True) -> None:
+                path = Path(root) / self.name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+
+        target_files = [TargetFile()]
+    else:
+        target_files = []
+    target_run.files = lambda: target_files
+
+    report = RunParityVerifier(api=FakeApi(target_run)).verify(bundle_root=bundle)
+
+    assert report["summary"]["ok"] is expected_ok
+    if expected_message:
+        assert any(expected_message in item for item in report["runs"][0]["mismatches"])
+
+
+def test_verify_native_bookkeeping_export_errors_fail_verification(
+    monkeypatch, tmp_path
+) -> None:
+    bundle = _write_run_bundle(tmp_path, history=[], summary={})
+    run_dir = bundle / "runs" / "r1"
+    (run_dir / "native_history_spec.json").write_text("{}")
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "downloaded": 0,
+                "errors": 1,
+                "files": [],
+                "error_details": [
+                    {"name": "requirements.txt", "error": "source read unavailable"}
+                ],
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "wandb_migrate.runs.native_submission_info",
+        lambda *args: {"history_import_path": "direct_copy"},
+    )
+
+    report = RunParityVerifier(api=FakeApi(FakeTargetRun())).verify(bundle_root=bundle)
+
+    assert report["summary"]["ok"] is False
+    assert any(
+        "bookkeeping file failed to export" in item
+        for item in report["runs"][0]["mismatches"]
+    )
+
+
+def test_verify_sdk_replay_does_not_check_bookkeeping_files(monkeypatch, tmp_path) -> None:
+    bundle = _write_run_bundle(tmp_path, history=[], summary={})
+    run_dir = bundle / "runs" / "r1"
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "downloaded": 1,
+                "errors": 0,
+                "files": [{"name": "requirements.txt", "size": 6, "sha256": "bad"}],
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "wandb_migrate.runs.native_submission_info",
+        lambda *args: {"history_import_path": "sdk_replay"},
+    )
+
+    report = RunParityVerifier(api=FakeApi(FakeTargetRun())).verify(bundle_root=bundle)
+
+    assert report["summary"]["ok"] is True
+
+
+def test_verify_native_bookkeeping_files_uses_manifest_when_payload_is_pruned(
+    tmp_path,
+) -> None:
+    import hashlib
+
+    from wandb_migrate.run_bookkeeping import verify_native_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    payload = b"source"
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "downloaded": 1,
+                "errors": 0,
+                "files": [
+                    {
+                        "name": "requirements.txt",
+                        "size": len(payload),
+                        "sha256": hashlib.sha256(payload).hexdigest(),
+                    }
+                ],
+            }
+        )
+    )
+
+    class TargetFile:
+        name = "requirements.txt"
+
+        def download(self, root: str, replace: bool = True) -> None:
+            (Path(root) / self.name).write_bytes(payload)
+
+    class TargetRun:
+        def files(self):
+            return [TargetFile()]
+
+    mismatches = verify_native_bookkeeping_files(run_dir, TargetRun())
+
+    assert mismatches == []
+
+
+def test_verify_native_bookkeeping_files_fails_without_manifest(tmp_path) -> None:
+    from wandb_migrate.run_bookkeeping import verify_native_bookkeeping_files
+
+    mismatches = verify_native_bookkeeping_files(tmp_path, object())
+
+    assert mismatches == ["bookkeeping files manifest is missing; re-export this run"]
+
+
+def test_upload_bookkeeping_files_fails_without_manifest(tmp_path) -> None:
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    with pytest.raises(ValueError, match="manifest is missing"):
+        upload_bookkeeping_files(tmp_path, "team/project", "run")
+
+
+@pytest.mark.parametrize(
+    ("manifest", "payload", "expected_error"),
+    [
+        ([], None, "manifest is invalid"),
+        ({"files": None}, None, "no files list"),
+        ({"files": [None]}, None, "invalid entry"),
+        (
+            {"files": [{"name": [], "size": 0, "sha256": "0" * 64}]},
+            None,
+            "invalid name",
+        ),
+        (
+            {"files": [{"name": "config.yaml", "size": True, "sha256": "0" * 64}]},
+            None,
+            "invalid size",
+        ),
+        (
+            {"files": [{"name": "config.yaml", "size": 0, "sha256": "invalid"}]},
+            None,
+            "invalid SHA-256",
+        ),
+        (
+            {"files": [{"name": "config.yaml", "size": 1, "sha256": "0" * 64}]},
+            None,
+            "missing or not a regular file",
+        ),
+        (
+            {"files": [{"name": "config.yaml", "size": 1, "sha256": "0" * 64}]},
+            b"x",
+            "does not match its manifest",
+        ),
+    ],
+)
+def test_upload_bookkeeping_files_rejects_invalid_bundle_data(
+    tmp_path, manifest, payload, expected_error
+) -> None:
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "bookkeeping_files_manifest.json").write_text(json.dumps(manifest))
+    if payload is not None:
+        bookkeeping_dir = run_dir / "bookkeeping_files"
+        bookkeeping_dir.mkdir()
+        (bookkeeping_dir / "config.yaml").write_bytes(payload)
+
+    with pytest.raises(ValueError, match=expected_error):
+        upload_bookkeeping_files(run_dir, "team/project", "run")
+
+
+def test_upload_bookkeeping_files_skips_empty_manifests(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps({"files": []})
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "wandb",
+        SimpleNamespace(Api=lambda: pytest.fail("empty manifest should not upload")),
+    )
+
+    upload_bookkeeping_files(run_dir, "team/project", "run")
+
+
+def test_upload_bookkeeping_files_rejects_symlinked_directory(tmp_path) -> None:
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    external_dir = tmp_path / "external"
+    external_dir.mkdir()
+    (run_dir / "bookkeeping_files").symlink_to(external_dir, target_is_directory=True)
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps({"files": []})
+    )
+
+    with pytest.raises(ValueError, match="directory must not be a symlink"):
+        upload_bookkeeping_files(run_dir, "team/project", "run")
+
+
+def test_upload_bookkeeping_files_rejects_symlinked_file(tmp_path) -> None:
+    import hashlib
+
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    bookkeeping_dir = run_dir / "bookkeeping_files"
+    bookkeeping_dir.mkdir()
+    payload = b"config"
+    staged_file = bookkeeping_dir / "staged-config.yaml"
+    staged_file.write_bytes(payload)
+    (bookkeeping_dir / "config.yaml").symlink_to(staged_file)
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "files": [
+                    {
+                        "name": "config.yaml",
+                        "size": len(payload),
+                        "sha256": hashlib.sha256(payload).hexdigest(),
+                    }
+                ]
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="missing or not a regular file"):
+        upload_bookkeeping_files(run_dir, "team/project", "run")
+
+
+def _stage_bookkeeping_run(run_dir: Path, files: dict[str, bytes]) -> None:
+    import hashlib
+
+    run_dir.mkdir(parents=True)
+    bookkeeping_dir = run_dir / "bookkeeping_files"
+    bookkeeping_dir.mkdir()
+    entries = []
+    for name, payload in files.items():
+        (bookkeeping_dir / name).write_bytes(payload)
+        entries.append(
+            {
+                "name": name,
+                "size": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        )
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps({"downloaded": len(entries), "errors": 0, "files": entries})
+    )
+
+
+def _bookkeeping_api(events: list, execute):
+    class DestinationRun:
+        entity = "team"
+        project = "project"
+        id = "run"
+
+        def upload_file(self, upload_path, root):
+            events.append(("upload", upload_path))
+
+    return SimpleNamespace(
+        run=lambda path: DestinationRun()
+        if path == "team/project/run"
+        else pytest.fail(f"unexpected target run {path}"),
+        client=SimpleNamespace(execute=execute),
+    )
+
+
+def test_upload_bookkeeping_files_marks_staged_names_uploaded_after_uploads(
+    tmp_path, monkeypatch
+) -> None:
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    _stage_bookkeeping_run(
+        run_dir,
+        {"config.yaml": b"a: 1\n", "requirements.txt": b"numpy==1.0\n"},
+    )
+    events: list = []
+
+    def execute(query, variable_values=None):
+        assert "markRunFilesUploaded" in str(query)
+        events.append(("mutation", variable_values))
+        return {"markRunFilesUploaded": {"success": True}}
+
+    api = _bookkeeping_api(events, execute)
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(Api=lambda: api))
+
+    upload_bookkeeping_files(run_dir, "team/project", "run")
+
+    assert events[-1] == (
+        "mutation",
+        {
+            "entityName": "team",
+            "projectName": "project",
+            "runName": "run",
+            "files": ["config.yaml", "requirements.txt"],
+        },
+    )
+    uploads = [event for event in events if event[0] == "upload"]
+    assert len(uploads) == 2
+    assert events.index(uploads[-1]) < len(events) - 1
+
+
+def test_bookkeeping_upload_notification_retries_429(tmp_path, monkeypatch) -> None:
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    _stage_bookkeeping_run(run_dir, {"config.yaml": b"a: 1\n"})
+    events: list = []
+
+    class RateLimited(Exception):
+        response = SimpleNamespace(status_code=429, headers={"Retry-After": "0"})
+
+    def execute(query, variable_values=None):
+        events.append(("mutation", variable_values))
+        if sum(1 for event in events if event[0] == "mutation") == 1:
+            raise RateLimited("rate limited")
+        return {"markRunFilesUploaded": {"success": True}}
+
+    api = _bookkeeping_api(events, execute)
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(Api=lambda: api))
+
+    upload_bookkeeping_files(run_dir, "team/project", "run")
+
+    assert [event[0] for event in events] == ["upload", "mutation", "mutation"]
+
+
+def test_bookkeeping_upload_notification_propagates_other_errors(
+    tmp_path, monkeypatch
+) -> None:
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    _stage_bookkeeping_run(run_dir, {"config.yaml": b"a: 1\n"})
+    events: list = []
+
+    def execute(query, variable_values=None):
+        events.append(("mutation", variable_values))
+        raise RuntimeError("HTTP 500: target exploded")
+
+    api = _bookkeeping_api(events, execute)
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(Api=lambda: api))
+
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        upload_bookkeeping_files(run_dir, "team/project", "run")
+
+    assert [event[0] for event in events] == ["upload", "mutation"]
+
+
+def test_bookkeeping_upload_notification_unknown_field_is_a_warning(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    _stage_bookkeeping_run(run_dir, {"config.yaml": b"a: 1\n"})
+    events: list = []
+
+    def execute(query, variable_values=None):
+        events.append(("mutation", variable_values))
+        raise RuntimeError(
+            'Cannot query field "markRunFilesUploaded" on type "Mutation".'
+        )
+
+    api = _bookkeeping_api(events, execute)
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(Api=lambda: api))
+
+    upload_bookkeeping_files(run_dir, "team/project", "run")
+
+    assert "markRunFilesUploaded" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("retry_wait_value", [None, 1.0])
+def test_bookkeeping_upload_stops_when_429_retry_budget_is_spent(
+    monkeypatch, retry_wait_value
+) -> None:
+    from wandb_migrate import run_bookkeeping
+
+    monkeypatch.setattr(run_bookkeeping, "export_retry_seconds", lambda: 0.0)
+    monkeypatch.setattr(run_bookkeeping, "export_retry_delays", lambda _budget: [1.0])
+    monkeypatch.setattr(
+        run_bookkeeping, "retry_wait", lambda *_args: retry_wait_value
+    )
+    monkeypatch.setattr(run_bookkeeping.time, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(
+        run_bookkeeping.time,
+        "sleep",
+        lambda *_args: pytest.fail("expired upload retry budget must not sleep"),
+    )
+
+    class RateLimited(Exception):
+        response = SimpleNamespace(status_code=429, headers={})
+
+    attempts = 0
+
+    def write():
+        nonlocal attempts
+        attempts += 1
+        raise RateLimited("rate limited")
+
+    with pytest.raises(RateLimited):
+        run_bookkeeping._retry_429_write(write)
+
+    assert attempts == 1
+
+
+def test_bookkeeping_upload_does_not_retry_non_pressure_errors() -> None:
+    from wandb_migrate.run_bookkeeping import _retry_429_write
+
+    attempts = 0
+
+    def write():
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("upload failed")
+
+    with pytest.raises(RuntimeError, match="upload failed"):
+        _retry_429_write(write)
+
+    assert attempts == 1
+
+
+def _stage_bookkeeping_run(run_dir: Path, files: dict[str, bytes]) -> None:
+    import hashlib
+
+    run_dir.mkdir(parents=True)
+    bookkeeping_dir = run_dir / "bookkeeping_files"
+    bookkeeping_dir.mkdir()
+    entries = []
+    for name, payload in files.items():
+        (bookkeeping_dir / name).write_bytes(payload)
+        entries.append(
+            {
+                "name": name,
+                "size": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        )
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps({"downloaded": len(entries), "errors": 0, "files": entries})
+    )
+
+
+def test_bookkeeping_uploads_run_concurrently_and_marks_once(tmp_path, monkeypatch) -> None:
+    import threading
+
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    _stage_bookkeeping_run(
+        run_dir,
+        {
+            "config.yaml": b"a: 1\n",
+            "requirements.txt": b"numpy==1.0\n",
+            "wandb-metadata.json": b"{}\n",
+            "wandb-summary.json": b"{}\n",
+        },
+    )
+    barrier = threading.Barrier(2, timeout=10)
+    events: list = []
+
+    class DestinationRun:
+        entity = "team"
+        project = "project"
+        id = "run"
+
+        def upload_file(self, upload_path, root):
+            events.append(("upload", upload_path))
+            # Sequential uploads can never release this barrier, so a
+            # non-concurrent implementation fails here rather than passing.
+            barrier.wait()
+
+    def execute(query, variable_values=None):
+        events.append(("mutation", variable_values))
+        return {"markRunFilesUploaded": {"success": True}}
+
+    api = SimpleNamespace(
+        run=lambda path: DestinationRun(),
+        client=SimpleNamespace(execute=execute),
+    )
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(Api=lambda: api))
+
+    upload_bookkeeping_files(run_dir, "team/project", "run")
+
+    uploads = [name for kind, name in events if kind == "upload"]
+    assert len(uploads) == 4
+    mutations = [values for kind, values in events if kind == "mutation"]
+    assert len(mutations) == 1
+    assert set(mutations[0]["files"]) == {
+        "config.yaml",
+        "requirements.txt",
+        "wandb-metadata.json",
+        "wandb-summary.json",
+    }
+
+
+def test_bookkeeping_upload_failure_propagates_and_skips_notification(
+    tmp_path, monkeypatch
+) -> None:
+    from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    _stage_bookkeeping_run(
+        run_dir,
+        {"config.yaml": b"a: 1\n", "requirements.txt": b"numpy==1.0\n"},
+    )
+    events: list = []
+    uploads = 0
+
+    class DestinationRun:
+        entity = "team"
+        project = "project"
+        id = "run"
+
+        def upload_file(self, upload_path, root):
+            nonlocal uploads
+            uploads += 1
+            if uploads == 2:
+                raise RuntimeError("upload denied")
+
+    def execute(query, variable_values=None):
+        events.append(("mutation", variable_values))
+        return {"markRunFilesUploaded": {"success": True}}
+
+    api = SimpleNamespace(
+        run=lambda path: DestinationRun(),
+        client=SimpleNamespace(execute=execute),
+    )
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(Api=lambda: api))
+
+    with pytest.raises(RuntimeError, match="upload denied"):
+        upload_bookkeeping_files(run_dir, "team/project", "run")
+
+    assert events == []
+
+
+def test_cached_target_api_is_scoped_to_credentials(monkeypatch) -> None:
+    from wandb_migrate import run_bookkeeping
+
+    apis = []
+    wandb_module = SimpleNamespace(Api=lambda: apis.append(SimpleNamespace()) or apis[-1])
+    monkeypatch.setenv("WANDB_BASE_URL", "https://api.example.com")
+    monkeypatch.setenv("WANDB_API_KEY", "key-one")
+
+    first = run_bookkeeping._cached_target_api(wandb_module)
+    assert run_bookkeeping._cached_target_api(wandb_module) is first
+
+    monkeypatch.setenv("WANDB_API_KEY", "key-two")
+    second = run_bookkeeping._cached_target_api(wandb_module)
+    assert second is not first
+
+    monkeypatch.setenv("WANDB_BASE_URL", "https://other.example.com")
+    third = run_bookkeeping._cached_target_api(wandb_module)
+    assert third is not first and third is not second
+
+
+@pytest.mark.parametrize(
+    ("manifest_text", "expected_error"),
+    [
+        ("{", "manifest is unreadable"),
+        (json.dumps([]), "manifest is invalid"),
+        (
+            json.dumps({"errors": 1, "error_details": [None], "files": []}),
+            "invalid error detail",
+        ),
+        (
+            json.dumps({"errors": 1, "files": []}),
+            "failed to export",
+        ),
+        (json.dumps({"files": "invalid"}), "invalid files list"),
+        (json.dumps({"files": [None]}), "invalid entry"),
+        (
+            json.dumps({"files": [{"name": [], "size": 0, "sha256": "0" * 64}]}),
+            "invalid name",
+        ),
+        (
+            json.dumps(
+                {"files": [{"name": "config.yaml", "size": True, "sha256": "0" * 64}]}
+            ),
+            "invalid size",
+        ),
+        (
+            json.dumps({"files": [{"name": "config.yaml", "size": 0, "sha256": "bad"}]}),
+            "invalid SHA-256",
+        ),
+    ],
+)
+def test_verify_native_bookkeeping_files_rejects_invalid_manifest_data(
+    tmp_path, manifest_text, expected_error
+) -> None:
+    from wandb_migrate.run_bookkeeping import verify_native_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "bookkeeping_files_manifest.json").write_text(manifest_text)
+
+    class TargetRun:
+        def files(self):
+            return []
+
+    mismatches = verify_native_bookkeeping_files(run_dir, TargetRun())
+
+    assert any(expected_error in mismatch for mismatch in mismatches)
+
+
+@pytest.mark.parametrize(
+    ("list_error", "expect_raise"),
+    [
+        (RuntimeError("listing failed"), False),
+        (RuntimeError("HTTP 503: target unavailable"), True),
+    ],
+)
+def test_verify_native_bookkeeping_files_handles_target_listing_errors(
+    tmp_path, list_error, expect_raise
+) -> None:
+    from wandb_migrate.run_bookkeeping import verify_native_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "files": [
+                    {"name": "config.yaml", "size": 0, "sha256": "0" * 64}
+                ]
+            }
+        )
+    )
+
+    class TargetRun:
+        def files(self):
+            raise list_error
+
+    if expect_raise:
+        with pytest.raises(RuntimeError, match="HTTP 503"):
+            verify_native_bookkeeping_files(run_dir, TargetRun())
+        return
+
+    mismatches = verify_native_bookkeeping_files(run_dir, TargetRun())
+
+    assert any("bookkeeping files could not be listed" in item for item in mismatches)
+
+
+@pytest.mark.parametrize(
+    ("download_behavior", "expected_error", "expect_raise"),
+    [
+        ("failure", "could not be downloaded", False),
+        ("http_pressure", "HTTP 503", True),
+        ("no_file", "missing on target", False),
+    ],
+)
+def test_verify_native_bookkeeping_files_handles_target_download_errors(
+    tmp_path, download_behavior, expected_error, expect_raise
+) -> None:
+    from wandb_migrate.run_bookkeeping import verify_native_bookkeeping_files
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "files": [
+                    {"name": "config.yaml", "size": 0, "sha256": "0" * 64}
+                ]
+            }
+        )
+    )
+
+    class TargetFile:
+        name = "config.yaml"
+
+        def download(self, root: str, replace: bool = True) -> None:
+            if download_behavior == "failure":
+                raise RuntimeError("download unavailable")
+            if download_behavior == "http_pressure":
+                raise RuntimeError("HTTP 503: target unavailable")
+
+    class TargetRun:
+        def files(self):
+            return [TargetFile()]
+
+    if expect_raise:
+        with pytest.raises(RuntimeError, match=expected_error):
+            verify_native_bookkeeping_files(run_dir, TargetRun())
+        return
+
+    mismatches = verify_native_bookkeeping_files(run_dir, TargetRun())
+
+    assert any(expected_error in item for item in mismatches)

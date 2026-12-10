@@ -31,6 +31,7 @@ from wandb_migrate.native_history_references import (
     remap_for_destination,
     taken_client_ids,
 )
+from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
 from wandb_migrate.timing import timed_call
 
 
@@ -525,6 +526,14 @@ def try_native_import(
             )
         if job.get("id", job_id) != job_id or job.get("run_name", run_name) != run_name:
             raise ValueError("Native commit returned a different destination")
+
+        timed_call(
+            "native_bookkeeping_files",
+            upload_bookkeeping_files,
+            run_dir,
+            project,
+            run_name,
+        )
 
         def finish(current):
             current["imports"][identity]["state"] = "SUCCEEDED"

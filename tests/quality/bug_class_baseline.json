@@ -59,7 +59,6 @@
   "failure_keys_not_read_by_verify": [
     "artifacts_export_failed",
     "error_type",
-    "errors",
     "failed_artifact_exports",
     "failed_runs"
   ],

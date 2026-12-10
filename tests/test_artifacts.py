@@ -2220,6 +2220,121 @@ def test_artifact_lineage_importer_passes_source_state_for_refinish(monkeypatch,
     assert states == ["killed"]
 
 
+@pytest.mark.parametrize(
+    ("history_import_path", "expected_uploads"),
+    [("direct_copy", 1), ("sdk_replay", 0)],
+)
+def test_artifact_lineage_importer_reuploads_bookkeeping_after_direct_copy_resume(
+    monkeypatch, tmp_path, history_import_path, expected_uploads
+) -> None:
+    # The lineage resume session regenerates the run's config.yaml and
+    # wandb-metadata.json, so a native direct-copy run's preserved source
+    # bookkeeping files must be re-uploaded as the run's last write.
+    bundle = _lineage_bundle(
+        tmp_path,
+        mapping_entries={
+            "source/project/dataset:v0": {
+                "target_ref": "target/project/dataset:v0",
+                "applied": True,
+            }
+        },
+        runs=[
+            {
+                "id": "r1",
+                "used_artifacts": [
+                    {"ref": "source/project/dataset:v0", "type": "dataset"}
+                ],
+            }
+        ],
+    )
+    run_dir = bundle / "runs" / "r1"
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps({"downloaded": 0, "errors": 0, "files": []})
+    )
+    calls: list[tuple[str, tuple]] = []
+    monkeypatch.setattr(
+        artifacts_module,
+        "_apply_artifact_lineage",
+        lambda bundle_root, target, run_id, use_refs, log_refs, source_state=None: calls.append(
+            ("lineage", (run_id,))
+        ),
+    )
+    monkeypatch.setattr(
+        artifacts_module,
+        "native_submission_info",
+        lambda bundle_root, project, run_name: {
+            "history_import_path": history_import_path
+        },
+        raising=False,
+    )
+    monkeypatch.setattr(
+        artifacts_module,
+        "upload_bookkeeping_files",
+        lambda run_dir, project, run_name: calls.append(
+            ("bookkeeping", (run_dir, project, run_name))
+        ),
+        raising=False,
+    )
+
+    report = ArtifactLineageImporter().import_bundle(bundle_root=bundle, apply=True)
+
+    uploads = [args for kind, args in calls if kind == "bookkeeping"]
+    assert uploads == [(run_dir, "target/project", "r1")] * expected_uploads
+    if expected_uploads:
+        assert [kind for kind, _args in calls] == ["lineage", "bookkeeping"]
+    assert report["runs"][0]["applied"] is True
+
+
+def test_artifact_lineage_importer_bookkeeping_upload_failure_is_a_lineage_error(
+    monkeypatch, tmp_path
+) -> None:
+    bundle = _lineage_bundle(
+        tmp_path,
+        mapping_entries={
+            "source/project/dataset:v0": {
+                "target_ref": "target/project/dataset:v0",
+                "applied": True,
+            }
+        },
+        runs=[
+            {
+                "id": "r1",
+                "used_artifacts": [
+                    {"ref": "source/project/dataset:v0", "type": "dataset"}
+                ],
+            }
+        ],
+    )
+    run_dir = bundle / "runs" / "r1"
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps({"downloaded": 0, "errors": 0, "files": []})
+    )
+    monkeypatch.setattr(
+        artifacts_module,
+        "_apply_artifact_lineage",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        artifacts_module,
+        "native_submission_info",
+        lambda *args: {"history_import_path": "direct_copy"},
+        raising=False,
+    )
+
+    def upload_fails(run_dir, project, run_name):
+        raise RuntimeError("upload exploded")
+
+    monkeypatch.setattr(
+        artifacts_module, "upload_bookkeeping_files", upload_fails, raising=False
+    )
+
+    report = ArtifactLineageImporter().import_bundle(bundle_root=bundle, apply=True)
+
+    assert report["summary"]["ok"] is False
+    assert report["runs"][0]["applied"] is False
+    assert "upload exploded" in report["runs"][0]["error"]
+
+
 def test_artifact_lineage_importer_warns_on_missing_output_edge_bytes(tmp_path, capsys) -> None:
     logged = [{"ref": "source/project/model:v0", "type": "model"}]
     bundle = _lineage_bundle(
@@ -2772,6 +2887,90 @@ def test_import_artifact_resumes_replaced_creator_under_repair_id(tmp_path, monk
     )
 
     assert init_kwargs["id"] == f"{source_run_id}-r1"
+
+
+@pytest.mark.parametrize(
+    "history_import_path,expected_uploads",
+    [("direct_copy", 1), ("sdk_replay", 0)],
+)
+def test_import_artifact_reuploads_bookkeeping_after_direct_copy_resume(
+    tmp_path, monkeypatch, history_import_path, expected_uploads
+) -> None:
+    # Logging the artifact resumes the producing run, whose session
+    # regenerates config.yaml, wandb-metadata.json and wandb-summary.json —
+    # replacing the source bytes a native direct-copy import preserved. The
+    # staged source files must be re-uploaded as the run's last write.
+    import wandb
+
+    bundle = ArtifactBundleExporter(api=FakeApi()).export(
+        spec=_spec(),
+        bundle_root=tmp_path,
+    )
+    record = _read_jsonl(bundle / ARTIFACTS_INDEX)[0]
+    metadata_path = bundle / record["bundle_path"] / "metadata.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["logged_by"] = {"id": "srcrun1"}
+    metadata_path.write_text(json.dumps(metadata))
+    run_dir = bundle / "runs" / "srcrun1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps({"downloaded": 0, "errors": 0, "files": []})
+    )
+
+    calls: list[tuple] = []
+
+    class FakeLoggedArtifact:
+        version = "v0"
+
+        def wait(self):
+            return None
+
+    class FakeRun:
+        def log_artifact(self, artifact, aliases=None, tags=None):
+            calls.append(("log_artifact",))
+            return FakeLoggedArtifact()
+
+        def finish(self, exit_code=None):
+            calls.append(("finish",))
+            return None
+
+    class FakeImportArtifact:
+        def add_file(self, path, name=None):
+            return None
+
+    monkeypatch.setattr(artifacts_module, "_artifact_exists", lambda ref: False)
+    monkeypatch.setattr(artifacts_module, "_artifact_for_import", lambda wandb, metadata: FakeImportArtifact())
+    monkeypatch.setattr(artifacts_module, "_reconcile_imported_artifact_metadata", lambda target_ref, metadata: None)
+    monkeypatch.setattr(
+        artifacts_module,
+        "native_submission_info",
+        lambda bundle_root, project, run_name: {
+            "history_import_path": history_import_path
+        },
+        raising=False,
+    )
+    monkeypatch.setattr(
+        artifacts_module,
+        "upload_bookkeeping_files",
+        lambda run_dir, project, run_name: calls.append(
+            ("bookkeeping", run_dir, project, run_name)
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(wandb, "init", lambda **_k: FakeRun())
+
+    _import_artifact(
+        bundle,
+        record,
+        ProjectRef.parse("target/project"),
+        ArtifactImportOptions(),
+    )
+
+    uploads = [args for kind, *args in calls if kind == "bookkeeping"]
+    assert uploads == [[run_dir, "target/project", "srcrun1"]] * expected_uploads
+    if expected_uploads:
+        kinds = [kind for kind, *_ in calls]
+        assert kinds.index("bookkeeping") > kinds.index("finish")
 
 
 # --- Deleted source versions: source vN is not target vN (field report) ---

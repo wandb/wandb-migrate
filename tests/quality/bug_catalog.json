@@ -768,6 +768,43 @@
    ]
   },
   {
+   "id": "native-bookkeeping-files-lost",
+   "found": "migration matrix B/A3: native direct-copy destinations omitted config.yaml, requirements.txt, wandb-metadata.json and wandb-summary.json",
+   "fix": "this change",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_runs.py::test_export_stages_bookkeeping_files_separately_and_retries_source_reads",
+    "tests/test_native_history_adapter.py::test_native_bookkeeping_upload_failure_resumes_without_recommitting",
+    "tests/test_runs.py::test_verify_native_bookkeeping_files_checks_target_bytes",
+    "tests/quality/test_bug_class_guards.py::test_every_failure_export_records_is_consumed_by_verify_or_audit"
+   ]
+  },
+  {
+   "id": "native-bookkeeping-uploads-unindexed-and-clobbered",
+   "found": "live local run 2026-11-13: verify-project reported bookkeeping files missing on 5 native direct_copy runs, and run producer's config.yaml/wandb-metadata.json differed in size and SHA-256. The public run-file upload API only PUTs bytes to minted URLs; without a markRunFilesUploaded notification, deployments without bucket storage events never index the files. Separately, import-lineage's wandb.init(resume=\"allow\") session regenerated config.yaml and wandb-metadata.json, replacing the preserved source bytes",
+   "fix": "this change",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_runs.py::test_upload_bookkeeping_files_marks_staged_names_uploaded_after_uploads",
+    "tests/test_runs.py::test_bookkeeping_upload_notification_retries_429",
+    "tests/test_runs.py::test_bookkeeping_upload_notification_propagates_other_errors",
+    "tests/test_runs.py::test_bookkeeping_upload_notification_unknown_field_is_a_warning",
+    "tests/test_artifacts.py::test_artifact_lineage_importer_reuploads_bookkeeping_after_direct_copy_resume"
+   ]
+  },
+  {
+   "id": "artifact-import-resume-clobbers-bookkeeping",
+   "found": "correctness loop 2026-11-13 (local server stack): import-artifacts' wandb.init(resume=...) session that re-logs an artifact onto its producing run regenerated config.yaml, wandb-metadata.json and wandb-summary.json, replacing the source bytes a native direct-copy import preserved; verify-project reported size/SHA-256 mismatches on run producer",
+   "fix": "this change",
+   "class": "silent-loss",
+   "status": "fixed",
+   "guards": [
+    "tests/test_artifacts.py::test_import_artifact_reuploads_bookkeeping_after_direct_copy_resume"
+   ]
+  },
+  {
    "id": "native-repeated-table-collection-collides",
    "found": "review: when a run logs two versions of one table collection (same entry filename, different contents), stage_referenced_artifacts downloaded both versions into the same native_artifacts/<collection>/ entry path and Core rejected the repeated collection only after native intent was saved",
    "fix": "this change",
@@ -778,5 +815,4 @@
     "tests/test_native_history_bundle.py::test_two_versions_of_one_table_collection_use_sdk"
    ]
   }
- ]
-}
+ ]}

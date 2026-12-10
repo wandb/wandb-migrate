@@ -113,6 +113,32 @@ def test_upload_event_lines_batches(push: MagicMock, complete: MagicMock) -> Non
     complete.assert_called_once()
 
 
+@patch("wandb_migrate.system_events.filestream_complete")
+@patch("wandb_migrate.system_events.filestream_push")
+def test_event_replay_omits_null_padding_without_losing_measurements(
+    push: MagicMock, complete: MagicMock,
+) -> None:
+    # A compacted source densifies sparse columns with nulls. Sending those
+    # placeholders back makes the last null replace a numeric system metric;
+    # the destination then omits that entire column during compaction.
+    lines = [
+        '{"_timestamp":1,"system.cpu":0,"system.gpu":null}',
+        '{"_timestamp":2,"system.cpu":null,"system.gpu":12.5,"_wandb":true}',
+        '{"_timestamp":2,"system.cpu":null,"system.gpu":12.5}',
+    ]
+    original = list(lines)
+    assert upload_event_lines("https://unused.invalid", "fake", "e", "p", "r", lines) == 3
+    replayed = [json.loads(line) for line in push.call_args.args[5]]
+    assert replayed == [
+        {"_timestamp": 1, "system.cpu": 0, "_wandb": True},
+        {"_timestamp": 2, "system.gpu": 12.5, "_wandb": True},
+        {"_timestamp": 2, "system.gpu": 12.5, "_wandb": True},
+    ]
+    assert lines == original
+    assert push.call_args.args[6] == 0
+    complete.assert_called_once()
+
+
 @patch("wandb_migrate.system_events.verify_destination_count", return_value=2)
 @patch("wandb_migrate.system_events.upload_event_lines", return_value=2)
 @patch("wandb_migrate.system_events.create_destination_run", return_value="dest-run")

@@ -14,6 +14,7 @@ from wandb_migrate.native_history_bundle import (
     PARTITION_DIR,
     SPEC_FILE,
     reason_category,
+    MAX_SPEC_BYTES,
 )
 from wandb_migrate.native_history_client import (
     PERMANENT_FAILURE_ACTION,
@@ -294,7 +295,7 @@ def try_native_import(
         if path.is_symlink():
             raise ValueError("Native sidecar must be a regular bundle file")
         raw = path.read_bytes()
-        if len(raw) > 2 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != record.get(
+        if len(raw) > MAX_SPEC_BYTES or hashlib.sha256(raw).hexdigest() != record.get(
             "native_history_spec_digest"
         ):
             raise ValueError(

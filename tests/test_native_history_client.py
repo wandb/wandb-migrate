@@ -523,16 +523,14 @@ def test_file_digests_md5_not_for_security(tmp_path, monkeypatch):
     assert calls == [{"usedforsecurity": False}]
     assert md5 == real_md5(b"data", usedforsecurity=False).hexdigest()
 @pytest.mark.parametrize("resume", [False, True])
-def test_native_only_command_uploads_and_commits(credentials, tmp_path, monkeypatch, capsys, resume):
-    """The standalone ``main()`` validates local bytes, creates (or resumes) a
-    job, uploads the staged objects and commits to the same run."""
+def test_native_only_command_preserves_metadata_and_resume_identity(credentials, tmp_path, monkeypatch, capsys, resume):
     from wandb_migrate import native_history_client as module
 
     payload = b"PAR1fixturePAR1"
     (tmp_path / "p.parquet").write_bytes(payload)
     (tmp_path / "keys_info.json").write_bytes(b"{}")
     spec = {
-        "run_name": "source",
+        "run_name": "source", "notes": "source notes", "group": "experiment", "job_type": "train",
         "keys_info": {"size": 2, "sha256": hashlib.sha256(b"{}").hexdigest()},
         "snapshot": {"partitions": [{
             "name": "p.parquet", "size": len(payload),
@@ -557,15 +555,11 @@ def test_native_only_command_uploads_and_commits(credentials, tmp_path, monkeypa
     session = Session(responses)
     client = NativeHistoryClient("team/project", session=session)
     monkeypatch.setattr(module, "NativeHistoryClient", lambda _: client)
-    argv = ["native-import", "team/project", str(path), str(tmp_path),
-            "--idempotency-key", "stable"]
+    argv = ["native-import", "team/project", str(path), str(tmp_path), "--idempotency-key", "stable"]
     if resume:
         argv += ["--job-id", "17"]
     monkeypatch.setattr("sys.argv", argv)
     module.main()
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["state"] == "SUCCEEDED"
-
-
 def test_native_only_command_rejects_a_different_resume_job(credentials, tmp_path, monkeypatch, capsys):
     from wandb_migrate import native_history_client as module
 

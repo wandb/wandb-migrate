@@ -51,6 +51,9 @@ ARTIFACT_REFERENCE = "wandb-artifact://"
 MAX_FOOTER_BYTES = 64 * 1024 * 1024
 MAX_COLUMNS = 100_000
 MAX_EXACT_STEP = (1 << 53) - 1
+# The importer reads the sidecar whole and refuses anything larger; export
+# must mark oversized specs ineligible so the run falls back to SDK replay.
+MAX_SPEC_BYTES = 2 * 1024 * 1024
 
 SCENARIO_FORK = "fork_or_rewind"
 SCENARIO_ARTIFACT_REFERENCE = "artifact_reference"
@@ -91,6 +94,7 @@ REASON_CATEGORIES = {
     "unsupported_surfaces": CATEGORY_NOT_YET_SUPPORTED,
     "unsupported_metadata": CATEGORY_NOT_YET_SUPPORTED,
     "unsupported_artifact_lineage": CATEGORY_NOT_YET_SUPPORTED,
+    "snapshot_spec_too_large": CATEGORY_NOT_YET_SUPPORTED,
     # Once per migration.
     "sdk_selected": CATEGORY_UNAVAILABLE,
     "history_source_scan": CATEGORY_UNAVAILABLE,
@@ -709,7 +713,7 @@ def _stage_downloaded(
         return reject("unsupported_run_name")
     if any(not tag.strip() or len(tag.encode()) > 256 for tag in metadata.get("tags", [])):
         return reject("unsupported_tags")
-    if any(metadata.get(key) for key in ("notes", "group", "job_type", "sweep", "used_artifacts")):
+    if any(metadata.get(key) for key in ("sweep", "used_artifacts")):
         return reject("unsupported_metadata")
     # The run's own server-generated events export is not lineage and is
     # never migrated; exported events rows are rejected with the surfaces.
@@ -809,13 +813,28 @@ def finalize_native_snapshot(
             return reject("artifact_reference_in_summary")
         if _has_typed_value(summary):
             return reject("typed_summary_value")
+        # SDK replay's provenance keys ride the same config/summary surfaces.
+        if metadata.get("url") is not None:
+            summary.setdefault("wandb_migrate_source_project", metadata["url"])
         keys_info_path = run_dir / PARTITION_DIR / KEYS_INFO_FILE
         size, sha256, _ = NativeHistoryClient.file_digests(keys_info_path)
+        # Keep the run's raw config (including its `_wandb` display mapping)
+        # and add the same provenance SDK replay writes on the destination.
+        provenance_config = dict(rawconfig)
+        if metadata.get("created_at") is not None:
+            provenance_config.setdefault(
+                "wandb_migrate_source_created_at", metadata["created_at"]
+            )
         spec = {
             "run_name": run.id,
             "state": "finished",
             "display_name": metadata.get("display_name"),
-            "config": {key: {"value": value} for key, value in rawconfig.items()},
+            **{
+                key: metadata[key]
+                for key in ("notes", "group", "job_type")
+                if metadata.get(key) is not None
+            },
+            "config": {key: {"value": value} for key, value in provenance_config.items()},
             "tags": metadata["tags"],
             "summary": summary,
             "keys_info": {"size": size, "sha256": sha256},
@@ -828,8 +847,12 @@ def finalize_native_snapshot(
                 "partitions": staging.inspection.partitions,
             },
         }
-        # Reject non-JSON metadata before making this sidecar discoverable.
-        json.dumps(spec, allow_nan=False)
+        # Reject non-JSON metadata and oversized specs before making this
+        # sidecar discoverable; the byte count matches atomic_write_json's
+        # serialization exactly, the size the importer enforces.
+        serialized = json.dumps(spec, indent=2, sort_keys=True, allow_nan=False) + "\n"
+        if len(serialized.encode()) > MAX_SPEC_BYTES:
+            return reject("snapshot_spec_too_large")
         atomic_write_json(run_dir / SPEC_FILE, spec)
     except (ValueError, OSError, AttributeError, KeyError, TypeError):
         return reject("snapshot_inspection_failed")

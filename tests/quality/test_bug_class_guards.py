@@ -111,6 +111,27 @@ def test_metadata_only_repair_exception_keeps_other_failures(tmp_path, other_mis
     assert [arg for arg in args if arg.startswith("--run-id=")] == ["--run-id=also-data"]
 
 
+
+
+
+@pytest.mark.parametrize("changed", ["missing", "value", "duplicate", "timestamp"])
+def test_event_parity_does_not_hide_measurement_drift(changed):
+    from wandb_migrate.runs import _event_points
+
+    expected = [{"_timestamp": 1, "cpu": 0}, {"_timestamp": 2, "gpu": 5}]
+    padded = [{"_timestamp": 1, "cpu": 0, "gpu": None},
+              {"_timestamp": 2, "cpu": None, "gpu": 5}]
+    assert _event_points(expected) == _event_points(padded)
+    if changed == "missing":
+        padded[1].pop("gpu")
+    elif changed == "value":
+        padded[1]["gpu"] = 6
+    elif changed == "duplicate":
+        padded.append(dict(padded[1]))
+    else:
+        padded[1]["_timestamp"] = 3
+    assert _event_points(expected) != _event_points(padded)
+
 def _modules():
     for path in sorted(SRC.glob("*.py")):
         yield path.name, ast.parse(path.read_text())

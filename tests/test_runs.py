@@ -4258,6 +4258,30 @@ def test_export_run_captures_overlay_singletons(tmp_path) -> None:
     assert metadata["overlay_singletons"]["bounding_box/class_labels"]["bbox_wandb_delimeter_preds"]["value"] == {"1": "car"}
 
 
+@pytest.mark.parametrize("original", [None, "https://source.example/team/project/runs/r1"])
+def test_import_preserves_existing_migration_provenance(monkeypatch, tmp_path, original):
+    summary = {"loss": 1.0}
+    if original is not None:
+        summary["wandb_migrate_source_project"] = original
+    stored = {}
+    fake_run = SimpleNamespace(
+        summary=stored,
+        log=lambda *args, **kwargs: None,
+        finish=lambda **kwargs: None,
+    )
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(
+        init=lambda **kwargs: fake_run, Settings=lambda **kwargs: None,
+    ))
+    source_url = "https://intermediate.example/team/project/runs/r1"
+    bundle = _write_run_bundle(tmp_path, history=[], summary=summary,
+                               metadata_overrides={"url": source_url})
+
+    _import_run(bundle, {"id": "r1", "bundle_path": "runs/r1"},
+                ProjectRef.parse("target/project"))
+
+    assert stored == {"loss": 1.0, "wandb_migrate_source_project": original or source_url}
+
+
 def test_import_run_restores_overlay_singletons(monkeypatch, tmp_path) -> None:
     from wandb_migrate.runs import _import_run
 

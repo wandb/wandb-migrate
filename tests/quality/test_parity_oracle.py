@@ -271,6 +271,10 @@ def test_allowlist_is_explicit() -> None:
 
 def test_injected_provenance_key_is_allowed_only_on_the_target() -> None:
     assert not parity._summary_diff({"loss": 1}, {"loss": 1, "wandb_migrate_source_project": "u"})
+    original = {"loss": 1, "wandb_migrate_source_project": "original"}
+    assert not parity._summary_diff(original, dict(original))
+    assert parity._summary_diff(original, {**original, "wandb_migrate_source_project": "intermediate"})
+    assert parity._summary_diff(original, {"loss": 1})
     # A user key of the same shape that went MISSING is still a diff.
     assert parity._summary_diff({"loss": 1, "other": 2}, {"loss": 1})
 

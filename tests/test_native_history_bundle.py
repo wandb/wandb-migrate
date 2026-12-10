@@ -313,6 +313,37 @@ def test_fork_or_unknown_lineage_is_scenario_one(tmp_path, kwargs, reason):
     assert downloads == [] and client.calls == 0
 
 
+@pytest.mark.parametrize("field", ["notes", "group", "job_type"])
+@pytest.mark.parametrize("value", ["experiment α\nnotes", ""])
+def test_native_metadata_is_copied_and_source_changes_are_rejected(tmp_path, field, value):
+    run, metadata, run_dir, _, _ = source_run(tmp_path)
+    setattr(run, field, value)
+    metadata[field] = value
+    probe, _ = probe_for(SourceKeysInfo(keys_info_for(ROWS)))
+    staging = stage(run, run_dir, metadata, probe)
+    try:
+        assert staging.eligible, staging.eligibility
+        assert finalize_native_snapshot(run, run_dir, metadata, {}, staging, include_internal=False)
+        spec = json.loads((run_dir / SPEC_FILE).read_text())
+        assert spec[field] == value
+        setattr(run, field, "changed")
+        assert not finalize_native_snapshot(run, run_dir, metadata, {}, staging, include_internal=False)
+        assert staging.eligibility["reason"] == "metadata_changed"
+        assert not (run_dir / SPEC_FILE).exists()
+    finally:
+        staging.cleanup()
+
+
+@pytest.mark.parametrize("field,value", [("sweep", "sweep1"), ("used_artifacts", ["dataset:v0"])])
+def test_relationship_metadata_still_uses_sdk(tmp_path, field, value):
+    run, metadata, run_dir, _, _ = source_run(tmp_path)
+    metadata[field] = value
+    probe, _ = probe_for(SourceKeysInfo(keys_info_for(ROWS)))
+    staging = stage(run, run_dir, metadata, probe)
+    staging.cleanup()
+    assert staging.eligibility["reason"] == "unsupported_metadata"
+
+
 def test_lineage_without_a_query_client_is_unknown():
     assert source_lineage(SimpleNamespace(id="r", _attrs={})) == "unknown"
     assert (
@@ -1062,3 +1093,63 @@ def test_export_run_passes_table_refs_to_media_staging(tmp_path, monkeypatch):
     assert captured["table_refs"] == {
         "media/table/t_0.table.json": "wandb-client-artifact://abc/t_0.table.json"
     }
+@pytest.mark.parametrize("field,value,reason", [
+    ("display_name", "changed", "metadata_changed"),
+    ("tags", ["changed"], "metadata_changed"),
+    ("rawconfig", None, "raw_config_unavailable"),
+    ("used_artifacts", lambda: ["dataset:v0"], "unsupported_metadata"),
+    ("_attrs", {"branchPoint": {"step": 1}}, "branch_point_reported"),
+])
+def test_native_metadata_refresh_keeps_eligibility_guards(tmp_path, field, value, reason):
+    run, metadata, run_dir, _, _ = source_run(tmp_path)
+    probe, _ = probe_for(SourceKeysInfo(keys_info_for(ROWS)))
+    staging = stage(run, run_dir, metadata, probe)
+    try:
+        assert staging.eligible
+        setattr(run, field, value)
+        assert not finalize_native_snapshot(run, run_dir, metadata, {}, staging, include_internal=False)
+        assert staging.eligibility["reason"] == reason
+        assert not (run_dir / SPEC_FILE).exists()
+    finally:
+        staging.cleanup()
+
+
+def test_spec_carries_source_provenance_like_sdk_replay(tmp_path):
+    run, metadata, run_dir, _, _ = source_run(tmp_path)
+    metadata["url"] = "https://src.example.com/team/project/runs/source"
+    metadata["created_at"] = 1718000000.0
+    keys_info = keys_info_for(ROWS)
+    probe, _ = probe_for(SourceKeysInfo(keys_info))
+    staging = stage(run, run_dir, metadata, probe)
+    try:
+        assert finalize_native_snapshot(
+            run, run_dir, metadata, {}, staging, include_internal=False
+        )
+    finally:
+        staging.cleanup()
+    spec = json.loads((run_dir / SPEC_FILE).read_text())
+    assert spec["config"]["wandb_migrate_source_created_at"] == {"value": 1718000000.0}
+    assert (
+        spec["summary"]["wandb_migrate_source_project"]
+        == "https://src.example.com/team/project/runs/source"
+    )
+
+
+def test_finalize_rejects_oversized_spec(tmp_path):
+    # A spec that would exceed the importer's sidecar limit must be rejected
+    # at export so the run falls back to SDK replay instead of failing.
+    run, metadata, run_dir, _, _ = source_run(tmp_path)
+    metadata["config"]["big"] = "x" * (3 * 1024 * 1024)
+    run.rawconfig = dict(run.rawconfig, big="x" * (3 * 1024 * 1024))
+    keys_info = keys_info_for(ROWS)
+    probe, _ = probe_for(SourceKeysInfo(keys_info))
+    staging = stage(run, run_dir, metadata, probe)
+    try:
+        assert staging.eligible, staging.eligibility
+        assert not finalize_native_snapshot(
+            run, run_dir, metadata, {}, staging, include_internal=False
+        )
+        assert staging.eligibility["reason"] == "snapshot_spec_too_large"
+        assert not (run_dir / SPEC_FILE).exists()
+    finally:
+        staging.cleanup()

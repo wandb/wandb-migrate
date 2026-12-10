@@ -65,10 +65,14 @@ Per run, in this order; the first failing check is recorded:
    union arms and nested struct, list and map values) or in the summary.
    Config is not checked: its references are copied as-is, matching SDK replay.
 6. Not supported yet, so SDK replay: media and table cells (non-scalar
-   columns), Arrow null-typed columns, typed (`_type`) summary values, notes,
-   group, job type, sweep membership, used artifacts, logged artifacts other
+   columns), Arrow null-typed columns, typed (`_type`) summary values,
+   sweep membership, used artifacts, logged artifacts other
    than the run's own history and events exports, and exported media, run
-   files, system events or console logs.
+   files. System events and console logs replay separately after native
+   commit. Event replay omits null padding from compacted reads so it
+   cannot erase numeric columns during destination compaction.
+   Measurements, timestamps, zero values and duplicate measurements are
+   preserved; history nulls are unchanged.
 
 The client does not repeat Core's column-type check (KeysInfo type counts
 against Arrow types). A mismatch there fails the commit permanently; see
@@ -90,6 +94,13 @@ The spec carries `keys_info` (`size`, `sha256` of the uploaded object) and,
 per partition, `size`, `sha256`, `md5` (lowercase hex; the source manifest
 stores base64), `rows`, `min_step` and `max_step`. Config is wrapped in the
 server's native config shape, including `_wandb`.
+
+Display name, tags, notes, group and job type come from source run metadata,
+not Parquet. The native spec carries these fields separately; the destination
+writes them through its run updater.
+Sweep membership still uses SDK replay so the existing sweep mapping and
+run-creation ordering apply. Copying a run's group name preserves membership;
+this does not migrate separate group settings or workspace configuration.
 
 A re-export removes stale native files before refreshing the run. `prune-runs`
 reclaims native bytes along with other payloads.

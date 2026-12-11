@@ -1357,6 +1357,30 @@ def _export_artifact(
     }
 
 
+def _restore_native_bookkeeping_files(
+    bundle_root: Path,
+    target: ProjectRef,
+    import_run_id: str,
+    source_run_id: str | None,
+) -> None:
+    """Re-upload the source bookkeeping bytes a resume session overwrote.
+
+    Runs after both a fresh artifact landing and an adopted one, so a pass
+    that failed mid-upload still gets its files repaired on retry.
+    """
+    if not source_run_id:
+        return
+    run_dir = _record_dir(bundle_root, f"runs/{source_run_id}")
+    if (
+        native_submission_info(bundle_root, target.path, import_run_id).get(
+            "history_import_path"
+        )
+        == "direct_copy"
+        and (run_dir / BOOKKEEPING_FILES_MANIFEST).exists()
+    ):
+        upload_bookkeeping_files(run_dir, target.path, import_run_id)
+
+
 def _import_artifact(
     bundle_root: Path,
     record: dict[str, Any],
@@ -1384,6 +1408,14 @@ def _import_artifact(
         landed = context.landed_ref(record)
         if landed is not None:
             _reconcile_imported_artifact_metadata(landed, metadata)
+            source_run_id = (metadata.get("logged_by") or {}).get("id")
+            if source_run_id:
+                import_run_id = _target_run_ids(bundle_root, target).get(
+                    source_run_id, source_run_id
+                )
+                _restore_native_bookkeeping_files(
+                    bundle_root, target, import_run_id, source_run_id
+                )
             return landed, "adopted-existing"
     _validate_artifact_version_order(bundle_root, record, target, context)
     if metadata["type"] in UNREPLAYABLE_ARTIFACT_TYPES and not options.allow_internal_artifact_types:
@@ -1468,17 +1500,10 @@ def _import_artifact(
         # The resume session regenerates the run's bookkeeping files,
         # replacing the source bytes a native direct-copy import preserved;
         # re-upload them so the source versions remain the run's last write.
-        source_run_id = logged_by.get("id")
-        if not ephemeral_import_run and source_run_id:
-            run_dir = _record_dir(bundle_root, f"runs/{source_run_id}")
-            if (
-                native_submission_info(
-                    bundle_root, target.path, import_run_id
-                ).get("history_import_path")
-                == "direct_copy"
-                and (run_dir / BOOKKEEPING_FILES_MANIFEST).exists()
-            ):
-                upload_bookkeeping_files(run_dir, target.path, import_run_id)
+        if not ephemeral_import_run:
+            _restore_native_bookkeeping_files(
+                bundle_root, target, import_run_id, logged_by.get("id")
+            )
     context.collections.invalidate(record)
     # Record the version the server actually assigned, never the source
     # number: reading back source vN after a deleted-version gap fails.

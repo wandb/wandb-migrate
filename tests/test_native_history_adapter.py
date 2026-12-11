@@ -177,6 +177,7 @@ def test_native_submit_persists_identity_before_create_and_upload(bundle):
     ]
     assert native_submission_info(bundle[0], "team/project", "source") == {
         "history_import_path": "direct_copy",
+        "history_import_reason": "keys_info_matches_footers",
         "native_history_job_id": 17,
         "native_history_state": "SUCCEEDED",
     }

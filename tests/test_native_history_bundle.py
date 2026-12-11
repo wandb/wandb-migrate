@@ -693,7 +693,7 @@ def test_export_rejected_after_staging_converts_the_single_download(tmp_path, mo
     # history.jsonl instead of a second fetch.
     monkeypatch.setattr(
         runs, "_export_run_media",
-        lambda run, run_dir, media_paths, placeholders, options, table_refs=None: {"downloaded": 1, "errors": 1},
+        lambda run, run_dir, media_paths, placeholders, options, table_refs=None: {"downloaded": 0, "errors": 1},
     )
     bundle, record, downloads, _ = export_run(tmp_path, monkeypatch)
     run_dir = bundle / "runs" / "source"
@@ -1235,3 +1235,27 @@ def test_finalize_rejects_oversized_spec(tmp_path):
         assert not (run_dir / SPEC_FILE).exists()
     finally:
         staging.cleanup()
+def test_finalize_native_snapshot_attributes_recheck_and_reference_staging(tmp_path):
+    # The export-side reload/recheck and reference staging used to land in
+    # the untimed "other" bucket; they now report their own phases.
+    from collections import Counter
+
+    from wandb_migrate import timing
+
+    run, metadata, run_dir, _, _ = source_run(tmp_path)
+    probe, _ = probe_for(SourceKeysInfo(keys_info_for(ROWS)))
+    staging = stage(run, run_dir, metadata, probe)
+    timer = {"seconds": Counter(), "calls": Counter()}
+    token = timing._active.set(timer)
+    try:
+        assert finalize_native_snapshot(
+            run, run_dir, metadata, {}, staging, include_internal=False
+        )
+    finally:
+        timing._active.reset(token)
+        staging.cleanup()
+
+    assert timer["calls"]["native_snapshot_recheck"] == 1
+    assert timer["calls"]["native_reference_staging"] == 1
+    assert timer["seconds"]["native_snapshot_recheck"] > 0
+    assert timer["seconds"]["native_reference_staging"] >= 0

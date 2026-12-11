@@ -198,6 +198,7 @@ That is a slow source, not an unreadable run. Run history is read page by page, 
 - [docs/media.md](docs/media.md) — how run-history media (images, tables, incremental tables, plots, ...) is exported, replayed, and verified.
 - [docs/limitations.md](docs/limitations.md) — unsupported surfaces and server-enforced parity limits.
 - [docs/troubleshooting.md](docs/troubleshooting.md) — common failures and their repair commands.
+- [docs/native-history-import.md](docs/native-history-import.md) — opt-in direct-copy native history import: path checks, fallback counts and job resumption.
 - [docs/security.md](docs/security.md) — trust boundaries, credential handling, and what a bundle contains.
 - [docs/performance-timing.md](docs/performance-timing.md) — per-run export/import bottleneck measurements and local timing summaries.
 - [AGENTS.md](AGENTS.md) — the operational contract for coding assistants (also useful as a human runbook).

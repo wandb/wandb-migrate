@@ -25,6 +25,9 @@ under **Unreleased** (`scripts/check.sh` enforces it).
   collection (same entry filename, different contents); the collision is
   detected before any artifact download, so no native intent or job is
   created.
+- Run timing records now carry `history_import` (requested mode, path taken
+  and its reason) and `schema_version` 2; `python -m wandb_migrate.timing`
+  breaks runs down by direct-copy vs SDK-replay path and fallback reason.
 - Native history import now direct-copies runs that used artifacts:
   `import-lineage` reconnects each run's "used" links after import, as it does
   after SDK replay. Sweep membership still uses SDK replay, and
@@ -43,6 +46,14 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Changed
 
+- Direct-copy bookkeeping uploads now run the up-to-four staged run files
+  concurrently over one shared `wandb.Api` per credential pair (the SDK
+  serializes requests onto a single thread-safe service connection), and the
+  run-phase timings attribute native work honestly: the reference-file upload
+  pool reports `native_references` (measured in the calling thread since pool
+  threads have no timing context) and the export-side snapshot re-check and
+  reference staging report `native_snapshot_recheck` and
+  `native_reference_staging` instead of untimed `other`.
 - Upgraded pinned `wandb` SDK dependency to `wandb[media]==0.31.3` and
   configured every SDK session (`x_application="wandb-migrate"` via a shared
   `sdk_settings` helper and `WANDB__APPLICATION=wandb-migrate` in CLI startup)

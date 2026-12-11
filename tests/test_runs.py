@@ -377,7 +377,9 @@ def test_run_export_preserves_user_log_steps(tmp_path) -> None:
         target=ProjectRef.parse("target/project"),
     )
 
-    bundle = RunBundleExporter(api=SingleRunApi()).export(spec=spec, bundle_root=tmp_path)
+    bundle = RunBundleExporter(api=SingleRunApi()).export(
+        spec=spec, bundle_root=tmp_path, options=RunExportOptions(history_import="native")
+    )
 
     rows = [
         json.loads(line)
@@ -386,6 +388,14 @@ def test_run_export_preserves_user_log_steps(tmp_path) -> None:
     ]
     assert [row["_step"] for row in rows] == [0, 10, 1000]
     assert all("_runtime" not in row for row in rows)
+
+    record = json.loads((bundle / "runs/index.jsonl").read_text())
+    preparation = record["native_history_preparation"]
+    assert 0 <= preparation["history_export_seconds"] <= preparation["source_export_seconds"]
+    assert 0 <= preparation["native_snapshot_seconds"] <= preparation["source_export_seconds"]
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    assert manifest["native_history_eligibility"]["runs"] == 1
+    assert manifest["native_history_eligibility"]["source_lineage"] == {"unknown": 1}
 
 
 def test_run_export_records_used_artifacts(tmp_path) -> None:

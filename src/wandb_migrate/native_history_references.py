@@ -23,7 +23,7 @@ from typing import Any
 
 from wandb_migrate.media import CLIENT_ARTIFACT_REF, client_id_from_ref, collect_media_paths
 from wandb_migrate.native_history_client import NativeHistoryClient, md5_hex_from_manifest
-from wandb_migrate.paths import safe_join
+from wandb_migrate.paths import UnsafePathError, safe_join
 
 CLIENT_ARTIFACT = CLIENT_ARTIFACT_REF
 ARTIFACTS_DIR = "native_artifacts"
@@ -381,8 +381,20 @@ def remap_for_destination(
     out.mkdir(parents=True)
     spec = json.loads(json.dumps(spec))
     for partition in spec["snapshot"]["partitions"]:
-        target = out / partition["name"]
-        _rewrite_partition(partition_dir / partition["name"], target, mapping)
+        # The spec is bundle-supplied: a partition name that is anything but a
+        # plain filename would read (and rewrite) files outside the bundle.
+        name = partition["name"]
+        if (
+            not isinstance(name, str)
+            or not name.endswith(".parquet")
+            or Path(name).name != name
+            or "\\" in name
+        ):
+            raise UnsafePathError(f"unsafe partition name: {name!r}")
+        target = out / name
+        _rewrite_partition(
+            safe_join(partition_dir, name, kind="partition"), target, mapping
+        )
         size, sha256, md5 = NativeHistoryClient.file_digests(target)
         partition.update(size=size, sha256=sha256, md5=md5)
     for name in ("keys_info.json",):

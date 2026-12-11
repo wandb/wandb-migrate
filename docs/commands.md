@@ -651,9 +651,10 @@ silently claiming omitted runs as successes.
 | `--media-workers N` | Number of media files and `run_table` artifacts downloaded in parallel per run. Each in-flight download uses disk in a temp cache before moving into the bundle, so keep roughly N times the largest media file free. Default: `32`. |
 | `--history-import {sdk,native}` | `sdk` (default) stages nothing extra. `native` downloads each run's history artifact once; a run that passes the direct-copy checks gets its Parquet and the source's stored KeysInfo staged instead of `history.jsonl`, for a later native import. Runs with media, table, artifact-reference or other unsupported surfaces stay on SDK replay, and each run's path and fallback reason are counted in the manifest. |
 | `--history-source {auto,artifact,scan}` | Where history rows come from. `artifact` reads the run's `wandb-history` internal artifact — one bulk parquet download on the artifact-egress path instead of the server-throttled paginated scan — and fails the run when no history artifact exists. `scan` always uses `run.scan_history`. `auto` uses the artifact when the run logged one (finished/crashed runs do; running runs and older self-hosted backends may not) and its highest `_step` matches the run's `lastHistoryStep`, and falls back to the scan otherwise (no artifact, a snapshot missing its tail, or a source that does not report `lastHistoryStep`). `artifact` fails the run in those cases instead. Either way `history.jsonl` is byte-identical: integral parquet floats coerce to the ints the scan endpoint serves. Default: `auto`. |
+| `--history-import {sdk,native}` | `sdk` (default) stages nothing extra. `native` downloads each run's history artifact once; a run that passes the direct-copy checks gets its Parquet and the source's stored KeysInfo staged instead of `history.jsonl`, which `import-runs --history-import native` copies through the target's history import API. The four bookkeeping files are also staged separately, without affecting eligibility. Each run's path and fallback reason are counted in the manifest; see [native-history-import.md](native-history-import.md). |
 | `--system-events {none,all}` | Download exact system-metrics rows into `wandb-events.jsonl` so `import-runs` can replay them via filestream. Default: `all`. |
 | `--console-logs {none,all}` | Download exact console-log rows into `console_logs.jsonl` so `import-runs` can replay them via filestream. Default: `all`. |
-| `--run-files {none,code,all}` | Which loose Files-tab content to copy. `code` (default) copies `code/` plus `diff.patch`; `all` adds every user-uploaded run file such as `wandb.save()` outputs, which can be large; `none` skips them. Media and the bookkeeping files the importer regenerates (config.yaml, requirements.txt, wandb-metadata.json, wandb-summary.json, output.log) are never copied by this surface. `import-runs` re-uploads the staged files while the run replays, and `verify-runs` checks each file's presence and content digest. Default: `code`. |
+| `--run-files {none,code,all}` | Which loose Files-tab content to copy. `code` (default) copies `code/` plus `diff.patch`; `all` adds every user-uploaded run file such as `wandb.save()` outputs, which can be large; `none` skips them. Media and the bookkeeping files the importer regenerates (config.yaml, requirements.txt, wandb-metadata.json, wandb-summary.json, output.log) are never copied by this surface. The first four are staged separately for native direct-copy imports; SDK replay regenerates them. `import-runs` re-uploads the staged files while the run replays, and `verify-runs` checks each file's presence and content digest. Default: `code`. |
 | `--source-http-timeout SECONDS` | Per-request deadline for GraphQL reads against the source, in whole seconds. See [Source-read tuning](#source-read-tuning). Default: 50. |
 | `--export-retry-seconds SECONDS` | How long one run's export retries transient source failures on an exponential backoff. See [Source-read tuning](#source-read-tuning). Default: 600; `0` disables retrying. |
 | `--history-page-size N` | History rows requested per source read. Each page costs the source a full history-dataset rebuild regardless of how many rows it returns, so fewer, larger pages mean less total source work. See [Source-read tuning](#source-read-tuning). Default: 1000. |
@@ -928,6 +929,7 @@ for the failure mode.
 | `--sweep SWEEP` | Import only member runs of this source sweep id. Repeatable; combines with `--run-id`. Useful after `import-sweeps --recreate` to re-import one sweep's runs without replaying the whole project. |
 | `--allow-unmapped-sweeps` | Import sweep-member runs even when their target sweep has not been created by `import-sweeps` yet. Such runs are created without sweep membership and can only be attached later via the destructive `import-sweeps --recreate` cycle, so by default the import refuses and asks for `import-sweeps` to run first. |
 | `--incremental-tables {replay,materialize}` | How to replay incremental tables. `replay` (default) re-logs each series as a native INCREMENTAL table so the target mirrors the source's log mode and increment-per-step structure; `materialize` flattens each series into one regular immutable table, which renders all rows in the UI without the incremental preview cap at the cost of a target log mode that differs from the source. Two source-side conditions override `replay`, each warned on stderr: a series whose increment numbering restarts (the same key re-logged from increment 0, which cannot be appended into one live table) falls back to materialization, and a series whose increment bytes are missing from the bundle cannot be rebuilt at all — neither replayed nor materialized — so it is replayed as its raw placeholder dict. Re-export the run to recover missing increment bytes. |
+| `--history-import {sdk,native}` | `sdk` (default) replays every run's history through the SDK and never contacts the native history import API. `native` copies runs that have a native snapshot (export with `--history-import native`) through the target's version-two history import API when the target reports it available within its limits, and SDK-replays the rest. After a native job succeeds, the four separately staged bookkeeping files are uploaded; a 429 retries, while other upload failures leave the ledger resumable and skip the successful commit on retry. A commit that returns `FAILED` is reported with its error code; delete the destination run and migrate it again (`--replace-existing-runs --yes`). A run whose native submission is pending in `target/native_history_imports.json` must be resumed with `native`; `sdk` refuses it instead of replaying it. |
 
 **Outputs:** `target/mapping.json` in the bundle (source run id to target run
 id, including repair-id renames). A scoped import merges its entries into the
@@ -1187,12 +1189,14 @@ columns decode to their member value, `NaN`/`Infinity`/`-Infinity` token
 spellings match real non-finite floats, and numbers compare at 15 significant
 digits with integral floats matching ints (so `4863104.0` equals `4863104`);
 values that differ within 15 significant digits still fail. Read-only.
+Native
+direct-copy runs also compare each staged bookkeeping file's size and
+SHA-256; SDK-replayed runs are excluded because replay regenerates those files.
 If a run's only mismatch is `config.wandb_migrate_source_created_at missing`,
 **do not delete** it. Set that config field on the existing `target_id` to the
 report's `expected_source_created_at`, then re-run `verify-runs`. There is no
 automatic backfill. Exclude these runs from replacement selections, even when
 other runs in the same partition have real data mismatches.
-
 This is the gate for run importing: a plain re-import that verifies clean has
 converged. Other persistent import mismatches can be repaired with `import-runs
 --replace-existing-runs --yes` scoped to those ids. Runs pruned with `prune-runs`
@@ -1429,8 +1433,9 @@ wandb-migrate prune-runs [-h] [-n] [--run-id RUN_ID]
 
 Reclaims disk space after runs have landed and verified. It deletes each
 selected run's heavy exported payloads — `history.jsonl`,
-`wandb-events.jsonl`, `console_logs.jsonl`, and the downloaded media bytes
-under `files/` — while keeping `metadata.json` and the per-run manifests,
+`wandb-events.jsonl`, `console_logs.jsonl`, the downloaded media bytes under
+`files/`, and `bookkeeping_files/` — while keeping `metadata.json` and the
+per-run manifests,
 which is all that the later metadata-only stages (`import-lineage`,
 `verify-lineage`, `repair-run-states`, `audit`) need. Never `rm -rf` run
 directories by hand: an index record without its `metadata.json` fails those

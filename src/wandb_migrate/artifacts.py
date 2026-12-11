@@ -46,6 +46,12 @@ from wandb_migrate.models import (
 # recorded in target/mapping.json; every lineage lookup/replay must follow
 # that rename or it would chase the deleted source id.
 from wandb_migrate.runs import _read_unique_run_records, _target_run_ids
+from wandb_migrate.native_history_adapter import native_submission_info
+from wandb_migrate.run_bookkeeping import (
+    BOOKKEEPING_FILES_MANIFEST,
+    prepare_bookkeeping_files,
+    upload_bookkeeping_files,
+)
 
 
 ARTIFACTS_INDEX = "artifacts/index.jsonl"
@@ -608,6 +614,7 @@ class ArtifactLineageImporter:
                 {
                     "id": run_id,
                     "target_id": run_renames.get(run_id, run_id),
+                    "bundle_path": record["bundle_path"],
                     "state": metadata.get("state"),
                     "use_refs": use_refs,
                     "log_refs": log_refs,
@@ -650,6 +657,13 @@ class ArtifactLineageImporter:
                     plan["use_refs"],
                     plan["log_refs"],
                     source_state=plan["state"],
+                )
+                # The lineage resume session regenerates config.yaml and
+                # wandb-metadata.json, replacing the source bytes a native
+                # direct-copy import preserved; re-upload them so the source
+                # versions remain the run's last write.
+                _restore_native_bookkeeping_files(
+                    bundle_root, target, plan["target_id"], plan["id"]
                 )
                 plan["applied"] = True
                 ledger.append(
@@ -1338,6 +1352,52 @@ def _export_artifact(
     }
 
 
+def _restore_native_bookkeeping_files(
+    bundle_root: Path,
+    target: ProjectRef,
+    import_run_id: str,
+    source_run_id: str | None,
+) -> None:
+    """Re-upload the source bookkeeping bytes a resume session overwrote.
+
+    Runs after both a fresh artifact landing and an adopted one, so a pass
+    that failed mid-upload still gets its files repaired on retry.
+    """
+    if not source_run_id:
+        return
+    run_dir = _record_dir(bundle_root, f"runs/{source_run_id}")
+    if not (
+        native_submission_info(bundle_root, target.path, import_run_id).get(
+            "history_import_path"
+        )
+        == "direct_copy"
+        and (run_dir / BOOKKEEPING_FILES_MANIFEST).exists()
+    ):
+        return
+    try:
+        prepare_bookkeeping_files(run_dir)
+    except ValueError:
+        # --prune-verified frees the bytes but keeps the manifest; the files
+        # already landed with the run's original import, so the regenerated
+        # session files stay and the import must not fail here.
+        record = next(
+            (
+                r
+                for r in _read_unique_run_records(bundle_root / RUNS_INDEX)
+                if r["id"] == source_run_id
+            ),
+            None,
+        )
+        if record is not None and record.get("payload_pruned"):
+            emit(
+                f"  {source_run_id}: bookkeeping payload pruned; the import "
+                "session's regenerated files remain the run's last write"
+            )
+            return
+        raise
+    upload_bookkeeping_files(run_dir, target.path, import_run_id)
+
+
 def _import_artifact(
     bundle_root: Path,
     record: dict[str, Any],
@@ -1365,6 +1425,14 @@ def _import_artifact(
         landed = context.landed_ref(record)
         if landed is not None:
             _reconcile_imported_artifact_metadata(landed, metadata)
+            source_run_id = (metadata.get("logged_by") or {}).get("id")
+            if source_run_id:
+                import_run_id = _target_run_ids(bundle_root, target).get(
+                    source_run_id, source_run_id
+                )
+                _restore_native_bookkeeping_files(
+                    bundle_root, target, import_run_id, source_run_id
+                )
             return landed, "adopted-existing"
     _validate_artifact_version_order(bundle_root, record, target, context)
     if metadata["type"] in UNREPLAYABLE_ARTIFACT_TYPES and not options.allow_internal_artifact_types:
@@ -1446,6 +1514,13 @@ def _import_artifact(
         raise
     else:
         run.finish(exit_code=0 if ephemeral_import_run else terminal_exit_code(source_state))
+        # The resume session regenerates the run's bookkeeping files,
+        # replacing the source bytes a native direct-copy import preserved;
+        # re-upload them so the source versions remain the run's last write.
+        if not ephemeral_import_run:
+            _restore_native_bookkeeping_files(
+                bundle_root, target, import_run_id, logged_by.get("id")
+            )
     context.collections.invalidate(record)
     # Record the version the server actually assigned, never the source
     # number: reading back source vN after a deleted-version gap fails.

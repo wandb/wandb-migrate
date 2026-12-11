@@ -24,6 +24,12 @@ from wandb_migrate.native_history_adapter import (
     read_ledger_entries,
     try_native_import,
 )
+from wandb_migrate.run_bookkeeping import (
+    BOOKKEEPING_FILES,
+    BOOKKEEPING_FILES_DIR,
+    BOOKKEEPING_FILES_MANIFEST,
+    verify_native_bookkeeping_files,
+)
 from wandb_migrate.native_history_bundle import (
     KEYS_INFO_FILE as NATIVE_KEYS_INFO_FILE,
     PARTITION_DIR as NATIVE_PARTITION_DIR,
@@ -69,6 +75,7 @@ from wandb_migrate.source_reads import (
     export_retry_seconds,
     is_retryable_source_error,
     jittered_delay,
+    retry_source_read,
 )
 from wandb_migrate.stderr_filter import SuppressStepGuardWarnings
 from wandb_migrate.media import (
@@ -129,7 +136,10 @@ from wandb_migrate.models import (
 RUNS_INDEX = "runs/index.jsonl"
 # Bump when checks become stricter: older proofs must not authorize skip/prune.
 # Version 1 requires source creation-time provenance when available.
-RUN_VERIFICATION_CONTRACT_VERSION = 1
+# Bump when the set of checks a passing report authorizes changes, so reports
+# produced before the new check cannot authorize pruning. 2 added the
+# bookkeeping-files check to native direct-copy verification.
+RUN_VERIFICATION_CONTRACT_VERSION = 2
 UNREPLAYABLE_RUN_STATES = {"crashed"}
 _DESTRUCTIVE_REPAIR_ATTR = "_wandb_migrate_destructive_repair"
 
@@ -1609,6 +1619,13 @@ def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[
     events_manifest = timed_call("system_events", _export_run_system_events, run, run_dir, options)
     logs_manifest = timed_call("console_logs", _export_run_console_logs, run, run_dir, options)
     run_files_manifest = timed_call("run_files_download", _export_run_files, run, run_dir, options)
+    timed_call(
+        "bookkeeping_files_download",
+        _export_bookkeeping_files,
+        run,
+        run_dir,
+        options,
+    )
 
     record = {
         "id": run.id,
@@ -2169,56 +2186,129 @@ def _run_file_in_scope(name: str, mode: str) -> bool:
     return True  # mode == "all"
 
 
-def _export_run_files(run: Any, run_dir: Path, options: RunExportOptions) -> dict[str, Any]:
-    """Download loose run files (code/, wandb.save uploads) into the bundle.
+def _scrub_url_text(text: str) -> str:
+    """Remove URLs (which may carry signed-URL credentials) from error text."""
+    return re.sub(r"https?://\S+", "[redacted-url]", text)
 
-    Everything the media surface already stages is out of scope here; this
-    covers the Files-tab content nothing else references — the gap customers
-    hit with code snapshots and wandb.save() outputs. One failing file never
-    aborts the run's export; failures land in the manifest like media errors.
+
+def _export_run_files(
+    run: Any,
+    run_dir: Path,
+    options: RunExportOptions,
+    *,
+    bookkeeping: bool = False,
+) -> dict[str, Any]:
+    """Download a run-file surface into its separate bundle directory.
+
+    Normal mode covers loose code and user uploads. Bookkeeping mode stages
+    only the four regenerated run files. One failing file never aborts the
+    run's export; failures land in the corresponding manifest.
     """
-    manifest: dict[str, Any] = {"mode": options.run_files, "downloaded": 0, "skipped": 0, "errors": 0, "files": []}
-    dest_root = run_dir / RUN_FILES_DIR
+    if bookkeeping:
+        manifest: dict[str, Any] = {"downloaded": 0, "errors": 0, "files": []}
+        dest_root = run_dir / BOOKKEEPING_FILES_DIR
+    else:
+        manifest = {
+            "mode": options.run_files,
+            "downloaded": 0,
+            "skipped": 0,
+            "errors": 0,
+            "files": [],
+        }
+        dest_root = run_dir / RUN_FILES_DIR
     files_method = getattr(run, "files", None)
-    if options.run_files != "none" and callable(files_method):
-        for f in files_method():
-            name = getattr(f, "name", "") or ""
-            if not _run_file_in_scope(name, options.run_files):
-                manifest["skipped"] += 1
+    source_files = []
+    if (bookkeeping or options.run_files != "none") and callable(files_method):
+        try:
+            source_files = (
+                retry_source_read(lambda: list(files_method()))
+                if bookkeeping
+                else files_method()
+            )
+        except Exception as exc:
+            if not bookkeeping:
+                raise
+            manifest["errors"] += 1
+            manifest.setdefault("error_details", []).append(
+                {"name": "<file listing>", "error": str(exc)[:200]}
+            )
+    for f in source_files:
+        name = getattr(f, "name", "") or ""
+        if bookkeeping:
+            if name not in BOOKKEEPING_FILES:
                 continue
-            try:
-                # Names come from the source server: refuse any that would
-                # write outside the bundle (``code/../../x``, absolute paths).
-                local = safe_join(dest_root, name, kind="run file name")
-            except UnsafePathError as exc:
-                manifest["errors"] += 1
-                manifest.setdefault("error_details", []).append({"name": name, "error": str(exc)[:200]})
-                continue
-            try:
+        elif not _run_file_in_scope(name, options.run_files):
+            manifest["skipped"] += 1
+            continue
+        try:
+            # Names come from the source server: refuse any that would
+            # write outside the bundle (``code/../../x``, absolute paths).
+            local = safe_join(
+                dest_root,
+                name,
+                kind="bookkeeping file name" if bookkeeping else "run file name",
+            )
+        except UnsafePathError as exc:
+            manifest["errors"] += 1
+            manifest.setdefault("error_details", []).append({"name": name, "error": str(exc)[:200]})
+            continue
+        try:
+            if bookkeeping:
+                retry_source_read(
+                    lambda: f.download(root=str(dest_root), replace=True)
+                )
+            else:
                 f.download(root=str(dest_root), replace=True)
-                size = local.stat().st_size
-                # Expected content is the SOURCE's md5 (the public File
-                # exposes `md5`, base64, from the listing — not `digest`).
-                # Checking the downloaded bytes against it catches a
-                # truncated download here; verify then compares the same
-                # source md5 against the target's.
+            size = local.stat().st_size
+            if bookkeeping:
+                source_size = getattr(f, "size", None)
+                if source_size is not None and source_size != size:
+                    raise ValueError(
+                        f"downloaded size {size} does not match source size {source_size}"
+                    )
                 source_md5 = getattr(f, "md5", None) or None
                 if source_md5 and _file_md5(local) != source_md5:
                     raise ValueError(
                         f"downloaded bytes do not match the source md5 ({source_md5})"
                     )
-                manifest["files"].append({"name": name, "size": size, "md5": source_md5})
-                manifest["downloaded"] += 1
-            except Exception as exc:  # per-file, like media downloads
-                # Never leave partial bytes behind: import uploads every file
-                # under run_files/, so a truncated copy would land silently.
-                local.unlink(missing_ok=True)
-                manifest["errors"] += 1
-                manifest.setdefault("error_details", []).append(
-                    {"name": name, "error": str(exc)[:200]}
+                manifest["files"].append(
+                    {"name": name, "size": size, "sha256": _file_sha256(local)}
                 )
-    _write_json(run_dir / RUN_FILES_MANIFEST, manifest)
+                manifest["downloaded"] += 1
+                continue
+            # Expected content is the SOURCE's md5 (the public File
+            # exposes `md5`, base64, from the listing — not `digest`).
+            # Checking the downloaded bytes against it catches a
+            # truncated download here; verify then compares the same
+            # source md5 against the target's.
+            source_md5 = getattr(f, "md5", None) or None
+            if source_md5 and _file_md5(local) != source_md5:
+                raise ValueError(
+                    f"downloaded bytes do not match the source md5 ({source_md5})"
+                )
+            manifest["files"].append({"name": name, "size": size, "md5": source_md5})
+            manifest["downloaded"] += 1
+        except Exception as exc:  # per-file, like media downloads
+            # Never leave partial bytes behind: import uploads every file
+            # under run_files/, so a truncated copy would land silently.
+            local.unlink(missing_ok=True)
+            manifest["errors"] += 1
+            manifest.setdefault("error_details", []).append(
+                {"name": name, "error": _scrub_url_text(str(exc)[:200])}
+            )
+    manifest_path = (
+        run_dir / BOOKKEEPING_FILES_MANIFEST
+        if bookkeeping
+        else run_dir / RUN_FILES_MANIFEST
+    )
+    _write_json(manifest_path, manifest)
     return manifest
+
+
+def _export_bookkeeping_files(
+    run: Any, run_dir: Path, options: RunExportOptions
+) -> dict[str, Any]:
+    return _export_run_files(run, run_dir, options, bookkeeping=True)
 
 
 def _export_run_media(
@@ -2599,9 +2689,10 @@ def prune_run_payloads(
 ) -> dict[str, Any]:
     """Delete the heavy exported payloads of verified runs to reclaim disk.
 
-    Removes each selected run's history, system-event, and console-log rows
-    and its downloaded media bytes, while keeping ``metadata.json`` and the
-    per-run manifests. Pruned index records are marked ``payload_pruned``
+    Removes each selected run's history, system-event, and console-log rows,
+    downloaded media and bookkeeping-file bytes, while keeping
+    ``metadata.json`` and the per-run manifests. Pruned index records are
+    marked ``payload_pruned``
     under the index lock: verify degrades those runs to a history row-count
     check instead of reporting a bogus zero-row mismatch, and an applying
     import refuses them ("re-export first") instead of silently replaying an
@@ -2883,6 +2974,15 @@ def _delete_run_payload(run_dir: Path, *, delete: bool = True) -> int:
         )
         if delete:
             shutil.rmtree(files_dir, ignore_errors=True)
+    bookkeeping_dir = run_dir / BOOKKEEPING_FILES_DIR
+    if bookkeeping_dir.exists():
+        freed += sum(
+            item.stat().st_size
+            for item in bookkeeping_dir.rglob("*")
+            if item.is_file()
+        )
+        if delete:
+            shutil.rmtree(bookkeeping_dir, ignore_errors=True)
     # Native table staging: the rewritten remap snapshot and the referenced
     # artifact payloads are payload too; the spec/ledger entry above kept the
     # pending-submission protection.
@@ -3481,18 +3581,24 @@ def _verify_run(
     if (
         native_submission_info(bundle_root, target.path, lookup_id).get("history_import_path")
         == "direct_copy"
-        # The ledger entry survives an SDK re-export, which removes the sidecar;
-        # only records that still claim a native spec get native verification.
-        and record.get("native_history_spec_digest")
     ):
-        if record.get("payload_pruned"):
-            result["native_media_metadata_skipped"] = "payload pruned: native spec not available"
-        else:
-            result["mismatches"].extend(
-                verify_native_run_files(
-                    _record_dir(bundle_root, record["bundle_path"]) / NATIVE_SPEC_FILE, target_run
+        # The ledger entry survives an SDK re-export, which removes the
+        # sidecar; only records that still claim a native spec get native
+        # file verification.
+        if record.get("native_history_spec_digest"):
+            if record.get("payload_pruned"):
+                result["native_media_metadata_skipped"] = "payload pruned: native spec not available"
+            else:
+                result["mismatches"].extend(
+                    verify_native_run_files(
+                        _record_dir(bundle_root, record["bundle_path"]) / NATIVE_SPEC_FILE, target_run
+                    )
                 )
-            )
+        bookkeeping_mismatches = verify_native_bookkeeping_files(
+            _record_dir(bundle_root, record["bundle_path"]),
+            target_run,
+        )
+        result["mismatches"].extend(bookkeeping_mismatches)
 
     if deep_media and record.get("payload_pruned"):
         # The bundled media bytes are gone; comparing against nothing would

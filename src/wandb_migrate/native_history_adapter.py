@@ -31,6 +31,11 @@ from wandb_migrate.native_history_references import (
     remap_for_destination,
     taken_client_ids,
 )
+from wandb_migrate.run_bookkeeping import (
+    BOOKKEEPING_FILES_MANIFEST,
+    prepare_bookkeeping_files,
+    upload_prepared_bookkeeping_files,
+)
 from wandb_migrate.timing import timed_call
 
 
@@ -282,7 +287,12 @@ def try_native_import(
         return None
     if _native_succeeded(previous):
         # Already imported natively; a pruned or re-exported bundle must not
-        # resubmit or SDK-replay it.
+        # resubmit or SDK-replay it. Bookkeeping files are still (re-)uploaded:
+        # a re-export staged to repair a failed upload would otherwise never
+        # reach the target.
+        if (run_dir / BOOKKEEPING_FILES_MANIFEST).exists():
+            staged, root = prepare_bookkeeping_files(run_dir)
+            upload_prepared_bookkeeping_files(staged, root, project, run_name)
         return run_name
     native_pending = previous is not None and previous.get("mode") == "NATIVE"
     if not native_enabled:
@@ -515,6 +525,11 @@ def try_native_import(
                 upload=lambda fn, *args: timed_call("native_upload", fn, *args),
                 references=reference_uploads(spec, run_dir),
             )
+        # Validate bookkeeping payloads before the commit so a bundle whose
+        # files are missing fails fast, before the destination run exists.
+        bookkeeping_staged, bookkeeping_root = timed_call(
+            "native_bookkeeping_prepare", prepare_bookkeeping_files, run_dir
+        )
         if state != "SUCCEEDED":
             job = timed_call(
                 "native_commit",
@@ -525,6 +540,15 @@ def try_native_import(
             )
         if job.get("id", job_id) != job_id or job.get("run_name", run_name) != run_name:
             raise ValueError("Native commit returned a different destination")
+
+        timed_call(
+            "native_bookkeeping_files",
+            upload_prepared_bookkeeping_files,
+            bookkeeping_staged,
+            bookkeeping_root,
+            project,
+            run_name,
+        )
 
         def finish(current):
             current["imports"][identity]["state"] = "SUCCEEDED"

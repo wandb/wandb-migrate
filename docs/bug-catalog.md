@@ -74,6 +74,7 @@ source of truth for the current counts; this page doesn't copy them.
 | `latest-alias-taken-by-later-version` | **live suite**: source `latest` on an older version; importing a newer one moved it on the target | this change | server-semantics |
 | `required-ci-check-renamed` | retest: the ruleset requires check `test`, and CI had renamed the job to `gate`, so no PR could ever merge | this change | false-success |
 | `abort-returns-before-killed-worker-exits` | retest: a CI flake traced to abort returning right after SIGKILL, with a worker still alive | this change | false-success |
+| `native-bookkeeping-files-lost` | migration matrix B/A3: native direct-copy destinations omitted four source bookkeeping files, including requirements.txt | this change | silent-loss |
 | `run-table-row-cap-silent-truncation` | **live migration loop**: an SDK-replayed >10,000-row table with no media columns landed truncated; `stage_table_artifact_media` assumed no `media/` manifest entries meant the run-file copy was complete, but the SDK also caps that copy at `Table.MAX_ROWS` | this change | server-semantics |
 | `run-table-version-bound-to-wrong-path` | **PR review**: identical table content logged repeatedly is deduped by the server to fewer `run_table` versions than run-file paths, so version-index matching bound the wrong version to a step's path (log A, log A, log B -> step 1 got B); placeholders now resolve their own `artifact_path` to the exact artifact | this change | identity-mapping |
 | `wandb-core-timeout-not-pressure` | **PR #75 review** (wandb 0.31.1): wandb-core retries 429/5xx past the SDK's wait, so callers got a status-less `did not respond in time` error and importers moved on; it now counts as 504 pressure | this change | retry-bypass |
@@ -94,6 +95,9 @@ source of truth for the current counts; this page doesn't copy them.
 | `abort-manager-thread-reap-race` | **CI Python 3.11 matrix**: `_ExecutorManagerThread` and `_abort_partition_executor` raced on `os.waitpid()` inside `Popen.poll()`, causing `process.kill()` to hit `ProcessLookupError` and return while `is_alive()` still reported `True` until the manager thread wrote `returncode` | this change | false-success |
 | `history-union-and-integral-float-false-mismatch` | **live verify of an SDK-replay migration**: target history spelled integral numbers as float64 (`4863104.0`), mixed-type columns as Arrow-union cells (`{"_type_float64": 1, …}`), and NaN as a float vs the `"NaN"` token while being value-identical to the source | decode union cells recursively, map non-finite floats to their token spellings, compare numbers at 15 significant digits with integral→int | tolerance-masks-drift |
 | `native-repeated-table-collection-collides` | review: two versions of one table collection staged into the same `native_artifacts/<collection>/` path; Core rejected the repeat only after native intent was saved — now caught before any download with reason `table_collection_repeated` | this change | silent-loss |
+
+| `native-bookkeeping-uploads-unindexed-and-clobbered` | live local run: uploaded bookkeeping files never indexed on targets without bucket events, and lineage replay regenerated config.yaml/wandb-metadata.json over the preserved bytes | this change | silent-loss |
+| `artifact-import-resume-clobbers-bookkeeping` | correctness loop: import-artifacts' resume session regenerated the producing run's bookkeeping files over the preserved source bytes | this change | silent-loss |
 
 ## Open (known, tracked, not yet fixed)
 

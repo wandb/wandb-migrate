@@ -32,6 +32,13 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Fixed
 
+- Run history verification compares values canonically: Arrow-union cells the
+  server returns for mixed-type columns decode to their member value, `NaN`/
+  `Infinity` tokens match real non-finite floats, and numbers compare at 15
+  significant digits with integral floats matching ints — an integral float
+  spelled `4863104.0` no longer fails against `4863104` when the run's history
+  is value-identical.
+
 - Deep table verification accepts matching numeric NaNs, including decoded
   NPZ array cells, while still rejecting changes to other values.
 

@@ -3649,6 +3649,78 @@ def test_latest_alias_is_restored_after_a_later_version_takes_it(tmp_path, monke
     assert ("import", "v1") in order and order.index(("import", "v1")) < len(order) - 1
 
 
+def _bookkeeping_pruned_bundle(tmp_path, payload_pruned: bool) -> Path:
+    # A direct-copy run whose bookkeeping manifest survives but whose
+    # payload bytes were freed by --prune-verified.
+    bundle = tmp_path / "bundle"
+    run_dir = bundle / "runs" / "r1"
+    (run_dir / "bookkeeping_files").mkdir(parents=True)
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "files": [
+                    {
+                        "name": "config.yaml",
+                        "size": 4,
+                        "sha256": "0" * 64,
+                    }
+                ]
+            }
+        )
+    )
+    index = {"id": "r1", "bundle_path": "runs/r1"}
+    if payload_pruned:
+        index["payload_pruned"] = True
+    (bundle / "runs" / "index.jsonl").write_text(json.dumps(index) + "\n")
+    return bundle
+
+
+def test_restore_native_bookkeeping_skips_pruned_payload(tmp_path, monkeypatch, capsys) -> None:
+    # --prune-verified keeps the manifest but frees the bytes; the files
+    # already landed with the run's original import, so the restore must
+    # note and skip rather than fail the artifact/lineage import.
+    bundle = _bookkeeping_pruned_bundle(tmp_path, payload_pruned=True)
+    monkeypatch.setattr(
+        artifacts_module,
+        "native_submission_info",
+        lambda bundle_root, project, run_name: {"history_import_path": "direct_copy"},
+        raising=False,
+    )
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        artifacts_module,
+        "upload_bookkeeping_files",
+        lambda *args: calls.append(args),
+        raising=False,
+    )
+
+    artifacts_module._restore_native_bookkeeping_files(
+        bundle, ProjectRef.parse("target/project"), "import-run", "r1"
+    )
+
+    assert calls == []
+    assert "payload pruned" in capsys.readouterr().err
+
+
+def test_restore_native_bookkeeping_missing_payload_without_prune_raises(
+    tmp_path, monkeypatch
+) -> None:
+    # A missing payload that --prune-verified did not acknowledge is a real
+    # export defect and must still fail.
+    bundle = _bookkeeping_pruned_bundle(tmp_path, payload_pruned=False)
+    monkeypatch.setattr(
+        artifacts_module,
+        "native_submission_info",
+        lambda bundle_root, project, run_name: {"history_import_path": "direct_copy"},
+        raising=False,
+    )
+
+    with pytest.raises(ValueError):
+        artifacts_module._restore_native_bookkeeping_files(
+            bundle, ProjectRef.parse("target/project"), "import-run", "r1"
+        )
+
+
 def test_adopted_artifact_still_restores_native_bookkeeping(tmp_path, monkeypatch) -> None:
     # A pass that landed the artifact but failed the bookkeeping re-upload
     # must retry the upload even when the artifact is adopted on the rerun.

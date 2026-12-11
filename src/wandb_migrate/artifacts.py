@@ -49,6 +49,7 @@ from wandb_migrate.runs import _read_unique_run_records, _target_run_ids
 from wandb_migrate.native_history_adapter import native_submission_info
 from wandb_migrate.run_bookkeeping import (
     BOOKKEEPING_FILES_MANIFEST,
+    prepare_bookkeeping_files,
     upload_bookkeeping_files,
 )
 
@@ -661,15 +662,9 @@ class ArtifactLineageImporter:
                 # wandb-metadata.json, replacing the source bytes a native
                 # direct-copy import preserved; re-upload them so the source
                 # versions remain the run's last write.
-                run_dir = _record_dir(bundle_root, plan["bundle_path"])
-                if (
-                    native_submission_info(
-                        bundle_root, target.path, plan["target_id"]
-                    ).get("history_import_path")
-                    == "direct_copy"
-                    and (run_dir / BOOKKEEPING_FILES_MANIFEST).exists()
-                ):
-                    upload_bookkeeping_files(run_dir, target.path, plan["target_id"])
+                _restore_native_bookkeeping_files(
+                    bundle_root, target, plan["target_id"], plan["id"]
+                )
                 plan["applied"] = True
                 ledger.append(
                     LedgerEvent(
@@ -1371,14 +1366,36 @@ def _restore_native_bookkeeping_files(
     if not source_run_id:
         return
     run_dir = _record_dir(bundle_root, f"runs/{source_run_id}")
-    if (
+    if not (
         native_submission_info(bundle_root, target.path, import_run_id).get(
             "history_import_path"
         )
         == "direct_copy"
         and (run_dir / BOOKKEEPING_FILES_MANIFEST).exists()
     ):
-        upload_bookkeeping_files(run_dir, target.path, import_run_id)
+        return
+    try:
+        prepare_bookkeeping_files(run_dir)
+    except ValueError:
+        # --prune-verified frees the bytes but keeps the manifest; the files
+        # already landed with the run's original import, so the regenerated
+        # session files stay and the import must not fail here.
+        record = next(
+            (
+                r
+                for r in _read_unique_run_records(bundle_root / RUNS_INDEX)
+                if r["id"] == source_run_id
+            ),
+            None,
+        )
+        if record is not None and record.get("payload_pruned"):
+            emit(
+                f"  {source_run_id}: bookkeeping payload pruned; the import "
+                "session's regenerated files remain the run's last write"
+            )
+            return
+        raise
+    upload_bookkeeping_files(run_dir, target.path, import_run_id)
 
 
 def _import_artifact(

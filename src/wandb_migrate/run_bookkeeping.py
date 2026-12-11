@@ -126,7 +126,12 @@ def _cached_target_api(wandb_module: Any) -> Any:
         return api
 
 
-def upload_bookkeeping_files(run_dir: Path, project: str, run_name: str) -> None:
+def prepare_bookkeeping_files(run_dir: Path) -> tuple[list[tuple[Path, str]], Path]:
+    """Validate the bookkeeping manifest and stage the files it names.
+
+    Runs before a native commit so a bundle whose bookkeeping files are
+    missing fails fast, before the destination run is created.
+    """
     manifest_path = run_dir / BOOKKEEPING_FILES_MANIFEST
     if not manifest_path.exists():
         raise ValueError("Bookkeeping files manifest is missing; re-export this run")
@@ -160,6 +165,12 @@ def upload_bookkeeping_files(run_dir: Path, project: str, run_name: str) -> None
             raise ValueError(f"Bookkeeping file does not match its manifest: {name}")
         staged.append((path, name))
         seen.add(name)
+    return staged, root
+
+
+def upload_prepared_bookkeeping_files(
+    staged: list[tuple[Path, str]], root: Path, project: str, run_name: str
+) -> None:
     if not staged:
         return
 
@@ -217,6 +228,11 @@ def upload_bookkeeping_files(run_dir: Path, project: str, run_name: str) -> None
             f"target does not support markRunFilesUploaded; run {run_name}'s "
             "bookkeeping files are indexed only if bucket storage events report them"
         )
+
+
+def upload_bookkeeping_files(run_dir: Path, project: str, run_name: str) -> None:
+    staged, root = prepare_bookkeeping_files(run_dir)
+    upload_prepared_bookkeeping_files(staged, root, project, run_name)
 
 
 def verify_native_bookkeeping_files(run_dir: Path, target_run: Any) -> list[str]:

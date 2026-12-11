@@ -32,7 +32,10 @@ from wandb_migrate.native_history_references import (
     remap_for_destination,
     taken_client_ids,
 )
-from wandb_migrate.run_bookkeeping import upload_bookkeeping_files
+from wandb_migrate.run_bookkeeping import (
+    prepare_bookkeeping_files,
+    upload_prepared_bookkeeping_files,
+)
 from wandb_migrate.timing import timed_call
 
 
@@ -517,6 +520,11 @@ def try_native_import(
                 upload=lambda fn, *args: timed_call("native_upload", fn, *args),
                 references=reference_uploads(spec, run_dir),
             )
+        # Validate bookkeeping payloads before the commit so a bundle whose
+        # files are missing fails fast, before the destination run exists.
+        bookkeeping_staged, bookkeeping_root = timed_call(
+            "native_bookkeeping_prepare", prepare_bookkeeping_files, run_dir
+        )
         if state != "SUCCEEDED":
             job = timed_call(
                 "native_commit",
@@ -530,8 +538,9 @@ def try_native_import(
 
         timed_call(
             "native_bookkeeping_files",
-            upload_bookkeeping_files,
-            run_dir,
+            upload_prepared_bookkeeping_files,
+            bookkeeping_staged,
+            bookkeeping_root,
             project,
             run_name,
         )

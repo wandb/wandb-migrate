@@ -136,7 +136,10 @@ from wandb_migrate.models import (
 RUNS_INDEX = "runs/index.jsonl"
 # Bump when checks become stricter: older proofs must not authorize skip/prune.
 # Version 1 requires source creation-time provenance when available.
-RUN_VERIFICATION_CONTRACT_VERSION = 1
+# Bump when the set of checks a passing report authorizes changes, so reports
+# produced before the new check cannot authorize pruning. 2 added the
+# bookkeeping-files check to native direct-copy verification.
+RUN_VERIFICATION_CONTRACT_VERSION = 2
 UNREPLAYABLE_RUN_STATES = {"crashed"}
 _DESTRUCTIVE_REPAIR_ATTR = "_wandb_migrate_destructive_repair"
 

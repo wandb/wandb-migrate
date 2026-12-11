@@ -65,8 +65,10 @@ Per run, in this order; the first failing check is recorded:
    union arms and nested struct, list and map values) or in the summary.
    Config is not checked: its references are copied as-is, matching SDK replay.
 6. Referenced media bytes and supported table artifacts must be staged in
-   full. Missing media, unsupported table artifacts, sweep membership,
-   used artifacts and separately exported run files select SDK replay.
+   full. Missing media, unsupported table artifacts, sweep membership and
+   separately exported run files select SDK replay. Used artifacts do not:
+   `import-lineage` reconnects each run's "used" links after a direct copy
+   exactly as it does after SDK replay.
    `config.yaml`, `requirements.txt`, `wandb-metadata.json` and
    `wandb-summary.json` are staged separately and do not affect eligibility.
    System events and console logs replay separately after native commit.

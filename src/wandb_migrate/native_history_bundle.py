@@ -730,11 +730,13 @@ def _stage_downloaded(
         return reject("unsupported_run_name")
     if any(not tag.strip() or len(tag.encode()) > 256 for tag in metadata.get("tags", [])):
         return reject("unsupported_tags")
-    if any(metadata.get(key) for key in ("sweep", "used_artifacts")):
+    if metadata.get("sweep"):
         return reject("unsupported_metadata")
     # Logged artifacts are not history. Table artifacts the cells name travel
     # as references; other logged artifacts are migrated by import-artifacts,
-    # which resumes the destination run as it does after SDK replay.
+    # which resumes the destination run as it does after SDK replay. Used
+    # artifacts are likewise not history: import-lineage reconnects each run's
+    # "used" links after import, as it does after SDK replay.
     keys_info_bytes = json.dumps(
         staging.keys_info, separators=(",", ":"), allow_nan=False
     ).encode()
@@ -798,8 +800,6 @@ def finalize_native_snapshot(
             getattr(run, key, None) != metadata.get(key) for key in ("notes", "group", "job_type")
         ) or getattr(run, "sweep_name", None) != metadata.get("sweep"):
             return reject("metadata_changed")
-        if callable(getattr(run, "used_artifacts", None)) and list(run.used_artifacts()):
-            return reject("unsupported_metadata")
         rawconfig = getattr(run, "rawconfig", None)
         if not isinstance(rawconfig, dict):
             return reject("raw_config_unavailable")

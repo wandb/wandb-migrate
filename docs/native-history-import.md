@@ -64,15 +64,13 @@ Per run, in this order; the first failing check is recorded:
 5. No `wandb-artifact://` string in any decoded Parquet value (string columns,
    union arms and nested struct, list and map values) or in the summary.
    Config is not checked: its references are copied as-is, matching SDK replay.
-6. Not supported yet, so SDK replay: media and table cells (non-scalar
-   columns), Arrow null-typed columns, typed (`_type`) summary values,
-   sweep membership, used artifacts, logged artifacts other
-   than the run's own history and events exports, and exported media, run
-   files. System events and console logs replay separately after native
-   commit. Event replay omits null padding from compacted reads so it
-   cannot erase numeric columns during destination compaction.
-   Measurements, timestamps, zero values and duplicate measurements are
-   preserved; history nulls are unchanged.
+6. Referenced media bytes and supported table artifacts must be staged in
+   full. Missing media, unsupported table artifacts, sweep membership,
+   used artifacts and separately exported run files select SDK replay.
+   System events and console logs replay separately after native commit.
+   Event replay omits null padding from compacted reads so it cannot erase
+   numeric columns during destination compaction. Measurements, timestamps,
+   zero values and duplicate measurements are preserved; history nulls are unchanged.
 
 The client does not repeat Core's column-type check (KeysInfo type counts
 against Arrow types). A mismatch there fails the commit permanently; see
@@ -164,12 +162,18 @@ prints each run's path. `migrate-batch` copies both summaries into each
 project's report entry and, with `--history-import native`, adds batch totals
 under `history_import_paths`.
 
-## Not implemented yet
+## Media metadata verification
 
-Media file staging, table artifact recreation and client-ID collision
-remapping are a later change. Runs with media or table cells or typed summary
-values use SDK replay until then. `stage_native_snapshot` marks where staged
-table files will join the reference scan.
+Direct copy registers referenced media at the paths stored in the cells and
+recreates supported table artifacts. When client IDs collide on the target,
+the client remaps them consistently in the copied cells and artifact references.
+
+For a run recorded as `direct_copy`, `verify-runs` checks every referenced
+media file's size and MD5 against the uploaded spec, even without `--deep-media`.
+Missing files, missing metadata and mismatches fail verification. This checks
+metadata; downloading and comparing media contents remains a separate check.
+Pruned native specs are reported as skipped. SDK replay retains its existing
+media verification because it can change file paths and encodings.
 
 ## Standalone client
 

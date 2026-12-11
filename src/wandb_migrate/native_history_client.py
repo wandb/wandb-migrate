@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -28,6 +29,23 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_KEYS_INFO_BYTES = 64 * 1024 * 1024
 MAX_PARTITION_BYTES = (1 << 40) - 1
 _ERROR_DETAIL_BYTES = 64 * 1024
+NATIVE_UPLOAD_RETRY_ENV_VAR = "WANDB_MIGRATE_NATIVE_UPLOAD_RETRY_SECONDS"
+_DEFAULT_UPLOAD_RETRY_SECONDS = 300.0
+_RETRYABLE_UPLOAD_STATUSES = {408, 429, 502, 503, 504}
+
+
+def native_upload_retry_seconds() -> float:
+    """Wall-clock retry budget for one staged upload, from the environment."""
+    raw = os.environ.get(NATIVE_UPLOAD_RETRY_ENV_VAR)
+    if raw is None:
+        return _DEFAULT_UPLOAD_RETRY_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return _DEFAULT_UPLOAD_RETRY_SECONDS
+    if not math.isfinite(value):
+        return _DEFAULT_UPLOAD_RETRY_SECONDS
+    return max(0.0, value)
 _LOCALHOSTS = {"localhost", "127.0.0.1", "::1"}
 PERMANENT_FAILURE_ACTION = "delete the destination run and migrate it again"
 
@@ -347,11 +365,17 @@ class NativeHistoryClient(_HttpJsonClient):
         self.validate_object(path, keys_info["size"], keys_info["sha256"])
         return self._put(job_id, KEYS_INFO_UPLOAD, path)
 
+    def upload_reference(self, job_id: int, name: str, path: Path, declared: dict) -> dict:
+        self.validate_object(path, declared["size"], declared["sha256"])
+        return self._put(job_id, name, path)
+
     def _put(self, job_id: int, name: str, path: Path) -> dict:
+        # Reference names are files/<path> and artifacts/<client id>/<path>;
+        # the route matches the rest of the URL, so slashes stay literal.
         with path.open("rb") as handle:
             return self._request(
                 "PUT",
-                self._job_path(job_id) + "/uploads/" + quote(name, safe=""),
+                self._job_path(job_id) + "/uploads/" + quote(name, safe="/"),
                 operation="upload",
                 timeout=(10, 600),
                 data=handle,
@@ -494,6 +518,8 @@ def upload_staged_objects(
     selected: set[str],
     recreate: Callable[[], Any],
     upload: Callable[..., Any] | None = None,
+    references: list[tuple[str, Path, dict]] | None = None,
+    reference_workers: int = 8,
 ) -> None:
     """Upload KeysInfo and every unselected partition.
 
@@ -503,19 +529,53 @@ def upload_staged_objects(
     call = upload or (lambda fn, *args: fn(*args))
 
     def put(fn, *args):
-        try:
-            return call(fn, *args)
-        except NativeHistoryError as exc:
-            if exc.status != 409 or "history artifact" not in exc.detail.lower():
+        # Uploads are idempotent: the server keys each staged object by name,
+        # so a retry resumes or replaces it. 408/429/502/503/504 plus dropped
+        # connections and timeouts retry on the shared jittered schedule that
+        # honors Retry-After, bounded by WANDB_MIGRATE_NATIVE_UPLOAD_RETRY_SECONDS
+        # (default 300 s; 0 disables retrying).
+        delays = iter(export_retry_delays(native_upload_retry_seconds()))
+
+        def wait_or_stop(retry_after: float | None) -> bool:
+            wait = retry_wait(retry_after, next(delays, None))
+            if wait is None:
+                return False
+            time.sleep(wait)
+            return True
+
+        while True:
+            try:
+                return call(fn, *args)
+            except NativeHistoryError as exc:
+                if exc.status == 409 and "history artifact" in exc.detail.lower():
+                    # Create did not finish its reservation; recreate and retry once.
+                    recreate()
+                    return call(fn, *args)
+                if (
+                    exc.status in _RETRYABLE_UPLOAD_STATUSES
+                    and wait_or_stop(exc.retry_after)
+                ):
+                    continue
                 raise
-            recreate()
-            return call(fn, *args)
+            except (requests.RequestException, OSError):
+                if wait_or_stop(None):
+                    continue
+                raise
 
     if KEYS_INFO_UPLOAD not in selected:
         put(client.upload_keys_info, job_id, spec["keys_info"], keys_info_path)
     for partition in spec["snapshot"]["partitions"]:
         if partition["name"] not in selected:
             put(client.upload, job_id, partition, directory)
+    pending = [item for item in (references or []) if item[0] not in selected]
+    if pending:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=reference_workers) as pool:
+            for result in pool.map(
+                lambda item: put(client.upload_reference, job_id, *item), pending
+            ):
+                del result
 
 def main() -> None:
     """Submit or resume an internal native-only import, without SDK replay."""

@@ -26,7 +26,19 @@ from wandb_migrate.native_history_client import (
     NativeImportUnavailable,
     upload_staged_objects,
 )
+from wandb_migrate.native_history_references import (
+    reference_uploads,
+    remap_for_destination,
+    taken_client_ids,
+)
 from wandb_migrate.timing import timed_call
+
+
+def _target_gql_client():
+    import wandb
+
+    api = wandb.Api(timeout=60)
+    return getattr(api, "client", None) or api._service_api
 
 LEDGER_FILE = "native_history_imports.json"
 _TERMINAL = {"FAILED", "CANCELLED"}
@@ -303,6 +315,31 @@ def try_native_import(
             )
         spec = json.loads(raw)
         spec["run_name"] = run_name
+        directory = run_dir / PARTITION_DIR
+        remap = False
+        if (spec.get("references") or {}).get("artifacts"):
+            # Within one instance the source's table client IDs are taken;
+            # derive new ones for this destination and rewrite the cells.
+            if native_pending:
+                remap = bool(previous.get("client_id_remap"))
+            else:
+                ids = [
+                    cid
+                    for a in spec["references"]["artifacts"]
+                    for cid in (a["client_id"], a["sequence_client_id"])
+                ]
+                remap = bool(timed_call("native_client_ids", taken_client_ids, _target_gql_client(), ids))
+            if remap:
+                destination_key = "|".join([os.environ["WANDB_BASE_URL"].rstrip("/"), project, run_name])
+                spec, directory = timed_call(
+                    "native_client_id_remap",
+                    remap_for_destination,
+                    spec,
+                    run_dir,
+                    directory,
+                    destination_key,
+                    {"*"},
+                )
         encoded = json.dumps(
             spec, sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode()
@@ -310,7 +347,6 @@ def try_native_import(
         if native_pending and previous.get("spec_sha256") != digest:
             raise NativeResumeRequired(run_name, previous.get("job_id"))
         client = client_factory(project)
-        directory = run_dir / PARTITION_DIR
         keys_info_path = directory / KEYS_INFO_FILE
         # Validate all local bytes before the first create request. This also
         # prevents silently uploading a refreshed source into an older intent.
@@ -343,6 +379,7 @@ def try_native_import(
             "target_base_url": os.environ["WANDB_BASE_URL"].rstrip("/"),
             "source_id": record["id"],
             "target_run_id": run_name,
+            "client_id_remap": remap,
         }
 
         def claim(current):
@@ -476,6 +513,7 @@ def try_native_import(
                 selected=selected,
                 recreate=create,
                 upload=lambda fn, *args: timed_call("native_upload", fn, *args),
+                references=reference_uploads(spec, run_dir),
             )
         if state != "SUCCEEDED":
             job = timed_call(

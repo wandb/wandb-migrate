@@ -3569,6 +3569,13 @@ def test_prune_runs_deletes_payloads_keeps_metadata_and_marks_index(tmp_path) ->
     media_dir = run_dir / "files" / "media" / "images"
     media_dir.mkdir(parents=True)
     (media_dir / "img.png").write_bytes(b"not-a-real-png" * 64)
+    # Native table staging payloads prune with the rest of the payload.
+    staged = run_dir / "native_artifacts" / "tbl" / "t.parquet"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"parquet-bytes" * 32)
+    remap = run_dir / "native_history_remap" / "abc" / "0000.parquet"
+    remap.parent.mkdir(parents=True)
+    remap.write_bytes(b"remap-bytes" * 32)
     report_path = tmp_path / "verification_p001.json"
     _write_run_verification_report(report_path, ok=True)
 
@@ -3584,6 +3591,8 @@ def test_prune_runs_deletes_payloads_keeps_metadata_and_marks_index(tmp_path) ->
     assert not (run_dir / EVENTS_FNAME).exists()
     assert not (run_dir / "console_logs.jsonl").exists()
     assert not (run_dir / "files").exists()
+    assert not (run_dir / "native_artifacts").exists()
+    assert not (run_dir / "native_history_remap").exists()
     assert (run_dir / "metadata.json").exists()
     index_rows = [
         json.loads(line)
@@ -3608,6 +3617,13 @@ def test_prune_runs_dry_run_previews_without_deleting(tmp_path) -> None:
     media_dir = run_dir / "files" / "media" / "images"
     media_dir.mkdir(parents=True)
     (media_dir / "img.png").write_bytes(b"not-a-real-png" * 64)
+    # Native table staging payloads prune with the rest of the payload.
+    staged = run_dir / "native_artifacts" / "tbl" / "t.parquet"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"parquet-bytes" * 32)
+    remap = run_dir / "native_history_remap" / "abc" / "0000.parquet"
+    remap.parent.mkdir(parents=True)
+    remap.write_bytes(b"remap-bytes" * 32)
     report_path = tmp_path / "verification_p001.json"
     _write_run_verification_report(report_path, ok=True)
 
@@ -3978,6 +3994,13 @@ def _write_run_bundle(
         _append_jsonl(bundle_root / "runs" / "r1" / "history.jsonl", row)
     return bundle_root
 
+
+
+def _mark_native_index_record(bundle: Path) -> None:
+    index = bundle / "runs" / "index.jsonl"
+    record = json.loads(index.read_text().splitlines()[0])
+    record["native_history_spec_digest"] = "x"
+    index.write_text(json.dumps(record) + "\n")
 
 def _write_run_verification_report(path: Path, *, ok: bool) -> None:
     verification_input = run_verification_inputs(
@@ -4561,6 +4584,67 @@ def test_target_without_md5_falls_back_to_size() -> None:
     expected = [{"name": "a", "size": 4, "md5": "AAAA"}]
     assert not _run_file_mismatches(expected, {"a": {"size": 4, "md5": None}})
     assert _run_file_mismatches(expected, {"a": {"size": 5, "md5": None}})
+
+
+@pytest.mark.parametrize("size,md5,present", [
+    (0, None, True),
+    (4, None, True),
+    (4, "", True),
+    (None, "jXd/OF09/siBXSD3SWAm3A==", True),
+    (5, "jXd/OF09/siBXSD3SWAm3A==", True),
+    (4, "different", True),
+    (4, "jXd/OF09/siBXSD3SWAm3A==", False),
+])
+def test_native_media_metadata_fails_verify_until_repaired(tmp_path, monkeypatch, size, md5, present):
+    bundle = _write_run_bundle(tmp_path, history=[{"x": 1}], summary={})
+    _mark_native_index_record(bundle)
+    run_dir = bundle / "runs/r1"
+    (run_dir / "native_history_spec.json").write_text(json.dumps({"references": {"files": [{
+        "path": "media/audio/clip.wav", "size": 4,
+        "md5": "8d777f385d3dfec8815d20f7496026dc",
+    }]}}))
+    # A native-eligible export can still be replayed through the SDK. Only
+    # the recorded destination protocol requires this exact metadata.
+    protocol = {"history_import_path": "direct_copy"}
+    monkeypatch.setattr("wandb_migrate.runs.native_submission_info", lambda *args: protocol)
+    target = FakeTargetRun(history=[{"x": 1}])
+    target_file = SimpleNamespace(name="media/audio/clip.wav", size=size, md5=md5)
+    files = [target_file] if present else []
+    target.files = lambda: iter(files)
+    verifier = RunParityVerifier(api=FakeApi(target))
+    report = verifier.verify(bundle_root=bundle)
+    assert report["summary"]["ok"] is False
+    assert any("native media" in m for m in report["runs"][0]["mismatches"])
+
+    protocol["history_import_path"] = "sdk_replay"
+    assert verifier.verify(bundle_root=bundle)["summary"]["ok"] is True
+
+    protocol["history_import_path"] = "direct_copy"
+    target_file.size = 4
+    target_file.md5 = "jXd/OF09/siBXSD3SWAm3A=="
+    files[:] = [target_file, SimpleNamespace(name="unrelated.txt", size=0, md5=None)]
+    assert verifier.verify(bundle_root=bundle)["summary"]["ok"] is True
+
+
+@pytest.mark.parametrize("spec_state", ["no_references", "missing", "pruned"])
+def test_native_media_verification_reports_missing_or_pruned_spec(tmp_path, monkeypatch, spec_state):
+    bundle = _write_run_bundle(tmp_path, history=[{"x": 1}], summary={})
+    _mark_native_index_record(bundle)
+    monkeypatch.setattr("wandb_migrate.runs.native_submission_info",
+                        lambda *args: {"history_import_path": "direct_copy"})
+    if spec_state == "no_references":
+        (bundle / "runs/r1/native_history_spec.json").write_text("{}")
+    elif spec_state == "pruned":
+        index = bundle / "runs/index.jsonl"
+        record = json.loads(index.read_text())
+        record["payload_pruned"] = True
+        index.write_text(json.dumps(record) + "\n")
+    report = RunParityVerifier(api=FakeApi(FakeTargetRun(history=[{"x": 1}]))).verify(bundle_root=bundle)
+    assert report["summary"]["ok"] is (spec_state != "missing")
+    if spec_state == "missing":
+        assert "native spec missing" in report["runs"][0]["mismatches"][0]
+    elif spec_state == "pruned":
+        assert "payload pruned" in report["runs"][0]["native_media_metadata_skipped"]
 
 
 def test_legacy_bundle_without_md5_still_checks_size() -> None:

@@ -3,6 +3,7 @@ import hashlib
 import json
 
 import pytest
+import time
 import requests
 
 from wandb_migrate.native_history_client import (
@@ -604,3 +605,56 @@ def test_native_only_command_fails_when_target_lacks_the_route(credentials, tmp_
     with pytest.raises(SystemExit):
         module.main()
     assert "http 404" in capsys.readouterr().err.lower()
+
+
+def test_upload_retries_transient_statuses_and_dropped_connections(
+    credentials, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("WANDB_MIGRATE_NATIVE_UPLOAD_RETRY_SECONDS", "30")
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    payload = b"PAR1fixturePAR1"
+    (tmp_path / "p.parquet").write_bytes(payload)
+    keys = tmp_path / "keys_info.json"
+    keys.write_bytes(b"{}")
+    spec = {
+        "keys_info": {"size": 2, "sha256": hashlib.sha256(b"{}").hexdigest()},
+        "snapshot": {
+            "partitions": [
+                {"name": "p.parquet", "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+            ]
+        },
+    }
+    session = Session(
+        [
+            Response(503, {"error": "row lock"}),
+            requests.ConnectionError("dropped"),
+            Response(),
+            Response(502, {"error": "bad gateway"}),
+            Response(),
+        ]
+    )
+    client = NativeHistoryClient("team/project", session=session)
+    upload_staged_objects(client, 1, spec, tmp_path, keys, selected=set(), recreate=lambda: None)
+    assert len(session.calls) == 5
+
+
+def test_upload_retry_budget_is_bounded(credentials, tmp_path, monkeypatch):
+    monkeypatch.setenv("WANDB_MIGRATE_NATIVE_UPLOAD_RETRY_SECONDS", "0")
+    payload = b"PAR1fixturePAR1"
+    (tmp_path / "p.parquet").write_bytes(payload)
+    keys = tmp_path / "keys_info.json"
+    keys.write_bytes(b"{}")
+    spec = {
+        "keys_info": {"size": 2, "sha256": hashlib.sha256(b"{}").hexdigest()},
+        "snapshot": {
+            "partitions": [
+                {"name": "p.parquet", "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+            ]
+        },
+    }
+    session = Session([Response(503, {"error": "row lock"})])
+    client = NativeHistoryClient("team/project", session=session)
+    with pytest.raises(NativeHistoryError):
+        upload_staged_objects(
+            client, 1, spec, tmp_path, keys, selected=set(), recreate=lambda: None
+        )

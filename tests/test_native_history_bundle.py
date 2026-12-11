@@ -146,13 +146,11 @@ def test_reference_scan_reads_nested_media_cells(tmp_path):
     assert error.value.reason == "artifact_reference_in_history"
 
 
-def test_media_cells_keep_sdk_replay_for_now(tmp_path):
+def test_media_cells_are_eligible_for_direct_copy(tmp_path):
     rows = [{"_step": 0.0, "img": {"_type": "image-file", "path": "media/a.png"}}]
     path = write_partition(tmp_path, rows)
-    with pytest.raises(IneligibleSnapshot) as error:
-        inspect_snapshot([path], keys_info_for(rows), include_internal=False)
-    assert error.value.reason == "non_scalar_history"
-    assert reason_category(error.value.reason) == "not_yet_supported"
+    result = inspect_snapshot([path], keys_info_for(rows), include_internal=False)
+    assert result.rows == result.visible_rows == 1
 
 
 def test_mixed_type_union_counts_visible_rows(tmp_path):
@@ -344,6 +342,61 @@ def test_relationship_metadata_still_uses_sdk(tmp_path, field, value):
     assert staging.eligibility["reason"] == "unsupported_metadata"
 
 
+def test_two_versions_of_one_table_collection_use_sdk(tmp_path, monkeypatch):
+    import wandb
+
+    def cell(cid, sid):
+        return {
+            "_type": "table-file", "path": "media/table/t.table.json",
+            "artifact_path": f"wandb-client-artifact://{cid}/t.table.json",
+            "_latest_artifact_path": f"wandb-client-artifact://{sid}/t.table.json",
+        }
+
+    rows = [
+        {"_step": 0, "t": cell("client1", "seq1")},
+        {"_step": 1, "t": cell("client2", "seq2")},
+    ]
+    run, metadata, run_dir, _, _ = source_run(tmp_path, rows=rows)
+    calls = []
+
+    def execute(query, variable_values):
+        if "id" in variable_values:
+            version = {"client1": 0, "client2": 1}[variable_values["id"]]
+            return {"clientIDMapping": {"entry": {
+                "__typename": "Artifact", "versionIndex": version,
+                "artifactType": {"name": "run_table"},
+                "artifactSequence": {"name": "run-source-t",
+                                     "project": {"entityName": "src", "name": "project"}},
+            }}}
+        return {"project": {"run": {"branchPoint": None}}}
+
+    run.client = SimpleNamespace(execute=execute)
+
+    def artifact(name):
+        calls.append(name)
+        raise AssertionError("no download may start once a collection repeats")
+
+    monkeypatch.setattr(wandb, "Api", lambda **kwargs: SimpleNamespace(artifact=artifact))
+    probe, _ = probe_for(SourceKeysInfo(keys_info_for(rows)))
+    staging = stage(run, run_dir, metadata, probe)
+    table_copy = run_dir / "files" / "media" / "table" / "t.table.json"
+    table_copy.parent.mkdir(parents=True)
+    table_copy.write_bytes(b'{"columns":["i","v"],"data":[[0,"a"]]}')
+    (run_dir / "media_manifest.json").write_text(
+        json.dumps({"files": [{"path": "media/table/t.table.json", "status": "downloaded"}]})
+    )
+    try:
+        assert staging.eligible, staging.eligibility
+        assert staging.table_ids == {"client1": "seq1", "client2": "seq2"}
+        assert not finalize_native_snapshot(
+            run, run_dir, metadata, {}, staging, include_internal=False
+        )
+        assert staging.eligibility["reason"] == "table_collection_repeated"
+        assert calls == []
+    finally:
+        staging.cleanup()
+
+
 def test_lineage_without_a_query_client_is_unknown():
     assert source_lineage(SimpleNamespace(id="r", _attrs={})) == "unknown"
     assert (
@@ -424,15 +477,20 @@ def test_missing_manifest_partition_is_scenario_three(tmp_path):
     ("summary", "reason"),
     [
         ({"best": "wandb-artifact://id/table.json"}, "artifact_reference_in_summary"),
-        ({"img": {"_type": "image-file", "path": "media/a.png"}}, "typed_summary_value"),
+        ({"img": {"_type": "image-file", "path": "media/a.png"}}, "keys_info_matches_footers"),
     ],
 )
 def test_summary_checks(tmp_path, summary, reason):
     run, metadata, run_dir, _, _ = source_run(tmp_path, summary=summary)
     probe, _ = probe_for(SourceKeysInfo(keys_info_for(ROWS)))
     staging = stage(run, run_dir, metadata, probe)
-    staging.cleanup()
     assert staging.eligibility["reason"] == reason
+    if staging.eligible:
+        assert staging.media_paths == {"media/a.png"}
+        # A typed value is eligible only when its backing file was staged.
+        assert not finalize_native_snapshot(run, run_dir, metadata, {}, staging, include_internal=False)
+        assert staging.eligibility["reason"] == "referenced_file_missing"
+    staging.cleanup()
 
 
 def test_config_references_are_not_checked(tmp_path):
@@ -447,9 +505,9 @@ def test_config_references_are_not_checked(tmp_path):
 def test_extra_surfaces_and_source_changes_reject_after_staging(tmp_path):
     run, metadata, run_dir, artifact, _ = source_run(tmp_path)
     probe, _ = probe_for(SourceKeysInfo(keys_info_for(ROWS)))
-    # Media cells and loose run files need SDK replay; console logs and
+    # Failed media exports and loose run files need SDK replay; console logs and
     # system events are replayed through the filestream after a native commit.
-    for surface in ("media_files", "run_files"):
+    for surface in ("media_errors", "run_files"):
         staging = stage(run, run_dir, metadata, probe)
         staging.cleanup()
         assert not finalize_native_snapshot(
@@ -598,12 +656,12 @@ def test_export_candidate_defers_history_jsonl(tmp_path, monkeypatch):
 def test_export_rejected_after_staging_converts_the_single_download(tmp_path, monkeypatch):
     from wandb_migrate import runs
 
-    # A media file is only known after the history download, so the
+    # A media export failure is only known after the history download, so the
     # rejection lands after staging; the staged download must still feed
     # history.jsonl instead of a second fetch.
     monkeypatch.setattr(
         runs, "_export_run_media",
-        lambda run, run_dir, media_paths, placeholders, options, table_refs=None: {"downloaded": 1, "errors": 0},
+        lambda run, run_dir, media_paths, placeholders, options, table_refs=None: {"downloaded": 1, "errors": 1},
     )
     bundle, record, downloads, _ = export_run(tmp_path, monkeypatch)
     run_dir = bundle / "runs" / "source"
@@ -852,13 +910,6 @@ def test_non_parquet_download_is_rejected(tmp_path):
             {},
             lambda run, metadata: setattr(run, "id", "NOT-A-RUN"),
             "unsupported_run_name",
-        ),
-        (
-            {},
-            lambda run, metadata: metadata["logged_artifacts"].append(
-                {"type": "wandb-artifact", "ref": "e/p/dataset:v0"}
-            ),
-            "unsupported_artifact_lineage",
         ),
     ],
 )

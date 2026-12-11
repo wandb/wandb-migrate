@@ -3647,3 +3647,34 @@ def test_latest_alias_is_restored_after_a_later_version_takes_it(tmp_path, monke
 
     assert order[-1] == ("reconcile", "target/project/dataset:v0")  # after every import
     assert ("import", "v1") in order and order.index(("import", "v1")) < len(order) - 1
+
+
+def test_adopted_artifact_still_restores_native_bookkeeping(tmp_path, monkeypatch) -> None:
+    # A pass that landed the artifact but failed the bookkeeping re-upload
+    # must retry the upload even when the artifact is adopted on the rerun.
+    bundle = ArtifactBundleExporter(api=FakeApi()).export(
+        spec=_spec(), bundle_root=tmp_path
+    )
+    record = _read_jsonl(bundle / ARTIFACTS_INDEX)[0]
+    artifact_dir = bundle / record["bundle_path"]
+    metadata = json.loads((artifact_dir / "metadata.json").read_text())
+    metadata["logged_by"] = {"id": "r1"}
+    (artifact_dir / "metadata.json").write_text(json.dumps(metadata))
+    monkeypatch.setattr(
+        artifacts_module._TargetCollections, "_list", lambda self, _r: {"v0": record["digest"]}
+    )
+    monkeypatch.setattr(
+        artifacts_module, "_reconcile_imported_artifact_metadata", lambda *a: None
+    )
+    monkeypatch.setattr(artifacts_module, "_target_run_ids", lambda *a: {"r1": "r1"})
+    restored = []
+    monkeypatch.setattr(
+        artifacts_module,
+        "_restore_native_bookkeeping_files",
+        lambda *args: restored.append(args),
+    )
+    target_ref, status = _import_artifact(
+        bundle, record, ProjectRef.parse("target/project"), ArtifactImportOptions()
+    )
+    assert status == "adopted-existing"
+    assert restored == [(bundle, ProjectRef.parse("target/project"), "r1", "r1")]

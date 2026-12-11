@@ -171,6 +171,8 @@ class MigrateOptions:
     # `resolution`, not a knob the SDK reads.
     history_page_size: int | None = None
     run_files: str = "code"
+    # SDK replay unless the operator opts into native Parquet history import.
+    history_import: str = "sdk"
     dry_run: bool = False
 
 
@@ -623,6 +625,7 @@ def _export_runs_stage(
         if options.history_page_size is not None:
             export_options["page_size"] = options.history_page_size
         export_options["run_files"] = options.run_files
+        export_options["history_import"] = options.history_import
         exporter = RunBundleExporter()
         result = exporter.export(
             spec=spec,
@@ -788,6 +791,7 @@ def _import_runs_stage(
             apply=not options.dry_run,
             strict_run_ids=_selected_run_ids(run_ids_file, run_ids),
             stop_on_server_pressure=run_ids_file is not None,
+            history_import=options.history_import,
         )
         print(mapping, flush=True)
         if importer.errors:
@@ -1975,6 +1979,7 @@ class MigrateOrchestrator:
             return 1
         finally:
             self._report_timings(stopwatch, _STAGE_TIMINGS[first_timing:])
+
 
     def _report_timings(
         self,

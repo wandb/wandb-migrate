@@ -198,6 +198,11 @@ command:
   the per-run transient-failure retry budget, and the history rows per read
   (see [Source-read tuning](#source-read-tuning)). Raise the first two on a
   slow or rate-limited source.
+- `--history-import {sdk,native}` forwards to run export and run import
+  (default `sdk`); see [`export-runs`](#export-runs) and
+  [`import-runs`](#import-runs). `native` copies runs that have a native
+  snapshot through the target's history import API and SDK-replays the
+  rest.
 - `--run-files {none,code,all}` forwards to every run export (default
   `code`); see [`export-runs`](#export-runs).
 
@@ -378,7 +383,8 @@ The remaining flags (`--verify`, `--resolution`, `--partition-size`, `--concurre
 `--prune-verified`, `--include-comments`, `--clear-time-filters`,
 `--skip-errors`, `--allow-ephemeral-import-run`, `--run-filter-json`,
 `--verify-settle-seconds`, `--source-http-timeout`, `--export-retry-seconds`,
-`--history-page-size`, `--run-files`) are [`migrate`](#migrate)'s, applied uniformly to
+`--history-page-size`, `--run-files`, `--history-import`) are [`migrate`](#migrate)'s,
+applied uniformly to
 every pair.
 
 ```bash
@@ -831,6 +837,7 @@ wandb-migrate import-runs [-h] [--target TARGET] [-n] [--yes]
                           [--replace-existing-runs] [--sweep SWEEP]
                           [--allow-unmapped-sweeps]
                           [--incremental-tables {replay,materialize}]
+                          [--history-import {sdk,native}]
                           bundle
 ```
 
@@ -911,6 +918,7 @@ for the failure mode.
 | `bundle` | Bundle directory written by the export stage. |
 | `--target TARGET` | Override the target project ref recorded in the bundle, usually `entity/project`. |
 | `-n`, `--dry-run` | Preview only; do not write to W&B. Omitted means the runs are imported for real. |
+| `--history-import {sdk,native}` | `sdk` (default) replays every run's history through the SDK and never contacts the native history import API. `native` copies runs that have a native snapshot (export with `--history-import native`) through the target's version-two history import API when the target reports it available within its limits, and SDK-replays the rest. A run whose native submission is pending in `target/native_history_imports.json` must be resumed with `native`; `sdk` refuses it. |
 | `--yes` | Confirm destructive deletion. Required with `--replace-existing-runs` unless `--dry-run`. |
 | `--run-id RUN_ID` | Import only this source run id. Repeatable; omit for all runs. An ad-hoc id missing from the bundle index only warns (unlike `--run-ids-file`, where it is a hard error). |
 | `--run-ids-file RUN_IDS_FILE` | Import only the run ids listed in this file (one per line; blank lines and `#` comments ignored), e.g. a partition file written by `plan-run-partitions`. Unlike `--run-id`, an id missing from the bundle index is a hard error (export that partition first). Combines with `--run-id` and `--sweep`. |

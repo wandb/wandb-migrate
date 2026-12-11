@@ -1188,6 +1188,7 @@ def test_run_import_records_failure_and_continues(monkeypatch, tmp_path) -> None
         incremental_tables="replay",
         target_run_id=None,
         target_overridden=False,
+        history_import="sdk",
     ):
         if record["id"] == "bad":
             raise RuntimeError("boom")
@@ -1266,6 +1267,7 @@ def _patch_import_run_recorder(monkeypatch) -> list[str]:
         incremental_tables="replay",
         target_run_id=None,
         target_overridden=False,
+        history_import="sdk",
     ):
         imported.append(record["id"])
         return target_run_id or record["id"]
@@ -5007,3 +5009,395 @@ def test_adapt_parquet_value_matches_scan_history_encoding() -> None:
     )
 
 
+
+
+def test_succeeded_native_import_can_be_pruned_and_re_exported(monkeypatch, tmp_path) -> None:
+    from wandb_migrate import native_history_adapter as adapter
+    from wandb_migrate.runs import _export_run
+
+    monkeypatch.setenv("WANDB_BASE_URL", "https://target.example.com")
+    bundle = _write_run_bundle(tmp_path, history=[{"_step": 0, "loss": 1.0}], summary={})
+    run_dir = bundle / "runs" / "r1"
+    # The run's native snapshot was imported and its job succeeded.
+    (run_dir / "native_history").mkdir()
+    (run_dir / "native_history" / "part.parquet").write_bytes(b"PAR1fixturePAR1")
+    (run_dir / "native_history_spec.json").write_text("{}")
+    ledger_path = bundle / "target" / adapter.LEDGER_FILE
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    identity = adapter._identity("target/project", "r1")
+    entry = {
+        "mode": "NATIVE",
+        "state": "SUCCEEDED",
+        "source_id": "r1",
+        "target_run_id": "r1",
+        "target_project": "target/project",
+        "job_id": 17,
+    }
+    ledger_path.write_text(json.dumps({"imports": {identity: entry}}))
+
+    # Verification passed, so the payload (including the native files) is pruned.
+    report_path = tmp_path / "verification_p001.json"
+    _write_run_verification_report(report_path, ok=True)
+    prune_run_payloads(bundle, strict_run_ids=("r1",), verification_reports=(report_path,))
+    assert not (run_dir / "native_history_spec.json").exists()
+    assert not (run_dir / "native_history").exists()
+
+    class SourceRun:
+        id = "r1"
+        name = "train"
+        display_name = "train"
+        state = "finished"
+        created_at = "2026-09-01T00:00:00Z"
+        tags = []
+        notes = None
+        group = None
+        job_type = None
+        sweep_name = None
+        url = "http://test"
+        config = {}
+        summary_metrics = {}
+        _attrs = {}
+
+        def scan_history(self, **kwargs):
+            return [{"_step": 0, "loss": 1.0}]
+
+        def logged_artifacts(self):
+            return []
+
+        def used_artifacts(self):
+            return []
+
+    # Re-exporting restores the payload instead of refusing on the pruned sidecar.
+    record = _export_run(SourceRun(), bundle, RunExportOptions())
+    assert record["history_rows"] == 1
+    assert (run_dir / "history.jsonl").exists()
+    # The destination identity is kept.
+    assert json.loads(ledger_path.read_text())["imports"][identity] == entry
+
+    # Importing it again is a no-op in either mode: the run already landed.
+    def unreachable(_project):
+        raise AssertionError("an imported native run must not contact the target again")
+
+    for native_enabled in (False, True):
+        assert (
+            adapter.try_native_import(
+                bundle, run_dir, record, "target/project", "r1",
+                native_enabled=native_enabled, client_factory=unreachable,
+            )
+            == "r1"
+        )
+    assert json.loads(ledger_path.read_text())["imports"][identity] == entry
+
+
+def test_import_reports_each_run_history_import_path(
+    monkeypatch, tmp_path, capsys, prechecked_targets
+) -> None:
+    from wandb_migrate import native_history_adapter as adapter
+
+    bundle = _write_multi_run_bundle(tmp_path, {"r1": None, "r2": None})
+    _patch_import_run_recorder(monkeypatch)
+    ledger = bundle / "target" / adapter.LEDGER_FILE
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(
+        json.dumps(
+            {
+                "imports": {
+                    adapter._identity("target/project", "r1"): {
+                        "mode": "NATIVE",
+                        "state": "SUCCEEDED",
+                        "job_id": 7,
+                    },
+                    adapter._identity("target/project", "r2"): {
+                        "mode": "SDK",
+                        "reason": "branch_point_reported",
+                    },
+                }
+            }
+        )
+    )
+
+    RunBundleImporter().import_bundle(
+        bundle_root=bundle, apply=True, history_import="native"
+    )
+
+    err = capsys.readouterr().err
+    assert "imported r1 in" in err and ", direct copy" in err
+    assert ", sdk replay (branch_point_reported)" in err
+
+
+def test_export_refuses_pinned_source_without_its_snapshot(tmp_path) -> None:
+    from wandb_migrate import native_history_adapter as adapter
+    from wandb_migrate.runs import RunExportOptions, _export_run
+
+    bundle = tmp_path
+    ledger = bundle / "target" / adapter.LEDGER_FILE
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(
+        json.dumps(
+            {
+                "imports": {
+                    adapter._identity("target/project", "r1"): {
+                        "mode": "NATIVE",
+                        "state": "INTENT",
+                        "source_id": "r1",
+                    }
+                }
+            }
+        )
+    )
+
+    class SourceRun:
+        id = "r1"
+        name = "train"
+        display_name = "train"
+        state = "finished"
+        created_at = "2026-09-01T00:00:00Z"
+        tags = []
+        notes = None
+        group = None
+        job_type = None
+        sweep_name = None
+        url = "http://test"
+        config = {}
+        summary_metrics = {}
+        _attrs = {}
+
+        def scan_history(self, **kwargs):
+            return [{"_step": 0}]
+
+        def logged_artifacts(self):
+            return []
+
+        def used_artifacts(self):
+            return []
+
+    with pytest.raises(ValueError, match="original bundle index"):
+        _export_run(SourceRun(), bundle, RunExportOptions())
+
+    _append_jsonl(
+        bundle / "runs" / "index.jsonl",
+        {"id": "r1", "bundle_path": "runs/r1", "native_history_spec_digest": "x"},
+    )
+    run_dir = bundle / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "native_history_spec.json").write_text("{}")
+    with pytest.raises(ValueError, match="original sidecar"):
+        _export_run(SourceRun(), bundle, RunExportOptions())
+
+
+def test_record_history_import_paths_merges_into_manifest(tmp_path) -> None:
+    from wandb_migrate import native_history_adapter as adapter
+    from wandb_migrate import runs
+
+    ledger = tmp_path / "target" / adapter.LEDGER_FILE
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(
+        json.dumps(
+            {
+                "imports": {
+                    adapter._identity("t/p", "r1"): {
+                        "mode": "NATIVE",
+                        "state": "SUCCEEDED",
+                        "target_project": "t/p",
+                    },
+                    adapter._identity("t/p", "r2"): {
+                        "mode": "SDK",
+                        "reason": "fork_status_unknown",
+                        "target_project": "t/p",
+                    },
+                }
+            }
+        )
+    )
+    _write_json(tmp_path / "manifest.json", {"tool": "wandb-migrate"})
+
+    summary = runs.record_history_import_paths(tmp_path, "t/p")
+    assert summary["direct_copy"] == 1 and summary["sdk_replay"] == 1
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert manifest["native_history_import"]["target"] == "t/p"
+    assert manifest["native_history_import"]["direct_copy"] == 1
+
+    (tmp_path / "manifest.json").unlink()
+    assert runs.record_history_import_paths(tmp_path, "t/p")["sdk_replay"] == 1
+
+
+def test_discard_partial_run_dir_never_removes_a_pinned_source(tmp_path) -> None:
+    from wandb_migrate import native_history_adapter as adapter
+    from wandb_migrate import runs
+
+    ledger = tmp_path / "target" / adapter.LEDGER_FILE
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(
+        json.dumps(
+            {
+                "imports": {
+                    adapter._identity("t/p", "r1"): {
+                        "mode": "NATIVE",
+                        "state": "INTENT",
+                        "source_id": "r1",
+                    }
+                }
+            }
+        )
+    )
+    run_dir = tmp_path / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    runs._discard_partial_run_dir(tmp_path, "r1")
+    assert run_dir.exists()
+
+    loose = tmp_path / "runs" / "r2"
+    loose.mkdir()
+    runs._discard_partial_run_dir(tmp_path, "r2")
+    assert not loose.exists()
+
+
+def test_import_run_replays_events_and_logs_after_native_commit(monkeypatch, tmp_path) -> None:
+    from wandb_migrate import runs
+
+    bundle = _write_run_bundle(tmp_path, history=[{"_step": 0}], summary={})
+    calls: list[tuple[str, object]] = []
+    monkeypatch.setattr(runs, "try_native_import", lambda *args, **kwargs: "r1")
+    monkeypatch.setattr(
+        runs,
+        "import_run_system_events",
+        lambda *args, **kwargs: calls.append(("events", kwargs.get("exitcode"))),
+    )
+    monkeypatch.setattr(
+        runs,
+        "import_run_console_logs",
+        lambda *args, **kwargs: calls.append(("logs", kwargs.get("exitcode"))),
+    )
+
+    result = runs._import_run(
+        bundle,
+        {"id": "r1", "bundle_path": "runs/r1"},
+        ProjectRef.parse("target/project"),
+        history_import="native",
+    )
+    assert result == "r1"
+    assert calls == [("events", 0), ("logs", 0)]
+
+
+def test_prune_runs_refuses_pending_native_even_with_force(tmp_path) -> None:
+    bundle = _write_run_bundle(tmp_path, history=[{"_step": 0, "loss": 1.0}], summary={})
+    (bundle / "target").mkdir(exist_ok=True)
+    (bundle / "target" / "native_history_imports.json").write_text(
+        json.dumps(
+            {
+                "imports": {
+                    "target/project:train": {
+                        "mode": "NATIVE",
+                        "source_id": "r1",
+                        "target_run_id": "train",
+                        "target_project": "target/project",
+                        "state": "STAGING",
+                    }
+                }
+            }
+        )
+    )
+    for kwargs in ({"force": True}, {"force": True, "dry_run": True}):
+        with pytest.raises(ValueError, match="pending native import"):
+            prune_run_payloads(bundle, run_ids=("r1",), **kwargs)
+
+
+def test_prune_runs_allows_terminal_native_entry(tmp_path) -> None:
+    bundle = _write_run_bundle(tmp_path, history=[{"_step": 0, "loss": 1.0}], summary={})
+    (bundle / "target").mkdir(exist_ok=True)
+    (bundle / "target" / "native_history_imports.json").write_text(
+        json.dumps(
+            {
+                "imports": {
+                    "target/project:train": {
+                        "mode": "NATIVE",
+                        "source_id": "r1",
+                        "target_run_id": "train",
+                        "target_project": "target/project",
+                        "state": "FAILED",
+                    }
+                }
+            }
+        )
+    )
+    summary = prune_run_payloads(bundle, run_ids=("r1",), force=True)
+    assert summary["pruned_run_ids"] == ["r1"]
+
+
+def test_unscoped_export_preserves_index_for_pinned_native(tmp_path) -> None:
+    # A pending native submission pins the source snapshot; the unscoped
+    # exporter renames the live index aside, so the pin check must still find
+    # the run's original record there.
+    import hashlib
+    from types import SimpleNamespace
+
+    bundle = _write_run_bundle(tmp_path, history=[{"_step": 0, "loss": 1.0}], summary={})
+    run_dir = bundle / "runs" / "r1"
+    native = run_dir / "native_history"
+    native.mkdir(parents=True)
+    data = b"PAR1fixturePAR1"
+    (native / "part.parquet").write_bytes(data)
+    keys_info = json.dumps({"keys": {"_step": {}}, "lastStep": 7}).encode()
+    (native / "keys_info.json").write_bytes(keys_info)
+    spec = {
+        "run_name": "r1",
+        "keys_info": {"size": len(keys_info), "sha256": hashlib.sha256(keys_info).hexdigest()},
+        "snapshot": {
+            "partitions": [
+                {
+                    "name": "part.parquet",
+                    "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "md5": hashlib.md5(data).hexdigest(),
+                }
+            ]
+        },
+    }
+    raw = json.dumps(spec).encode()
+    (run_dir / "native_history_spec.json").write_bytes(raw)
+    record = {
+        "id": "r1",
+        "name": "train",
+        "state": "finished",
+        "bundle_path": "runs/r1",
+        "history_rows": 1,
+        "history_digest": "test",
+        "metadata_digest": "test",
+        "native_history_spec_digest": hashlib.sha256(raw).hexdigest(),
+    }
+    (bundle / "runs" / "index.jsonl").write_text(json.dumps(record) + "\n")
+    (bundle / "target").mkdir(exist_ok=True)
+    (bundle / "target" / "native_history_imports.json").write_text(
+        json.dumps(
+            {
+                "imports": {
+                    "target/project:r1": {
+                        "mode": "NATIVE",
+                        "source_id": "r1",
+                        "target_run_id": "r1",
+                        "target_project": "target/project",
+                        "state": "STAGING",
+                    }
+                }
+            }
+        )
+    )
+
+    class SingleRunApi:
+        def runs(self, path, filters=None, order=None, per_page=100):
+            return [SimpleNamespace(id="r1", name="train")]
+
+    spec_obj = CloneSpec.default(
+        source=ProjectRef.parse("source/project"),
+        target=ProjectRef.parse("target/project"),
+    )
+    out = RunBundleExporter(api=SingleRunApi()).export(
+        spec=spec_obj, bundle_root=bundle
+    )
+    [written] = [
+        json.loads(line)
+        for line in (out / "runs" / "index.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    assert written["id"] == "r1"
+    assert written["native_history_spec_digest"] == record["native_history_spec_digest"]
+    assert not (out / "runs" / "index.previous.jsonl").exists()

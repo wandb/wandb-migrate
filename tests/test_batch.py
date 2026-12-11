@@ -509,3 +509,66 @@ def test_rejects_the_same_invalid_flag_combinations_as_migrate(
     assert status == 2
     assert received == []
     assert message in err
+
+
+def test_report_records_history_import_paths_per_project(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    class FakeOrchestrator:
+        def __init__(self, options: MigrateOptions) -> None:
+            self._options = options
+
+        def run(self) -> int:
+            bundle = self._options.bundle
+            bundle.mkdir(parents=True)
+            (bundle / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "native_history_eligibility": {"runs": 3, "native_candidates": 1},
+                        "native_history_import": {
+                            "direct_copy": 1,
+                            "sdk_replay": 2,
+                            "fallback_scenarios": {
+                                "fork_or_rewind": 1,
+                                "artifact_reference": 0,
+                                "history_mismatch": 1,
+                            },
+                            "unavailable_reasons": {},
+                        },
+                    }
+                )
+            )
+            return 0
+
+    monkeypatch.setattr("wandb_migrate.batch.MigrateOrchestrator", FakeOrchestrator)
+    pairs_file = _write_pairs(tmp_path, "acme/widgets  beta/widgets-copy\n")
+
+    assert main(["migrate-batch", str(pairs_file), "--history-import", "native"]) == 0
+
+    summary = json.loads(capsys.readouterr().out)
+    report = _read_report(pairs_file)
+    entry = report["projects"]["acme/widgets -> beta/widgets-copy"]
+    assert entry["history_import_paths"]["import"]["direct_copy"] == 1
+    assert entry["history_import_paths"]["export"]["native_candidates"] == 1
+    totals = report["history_import_paths"]["totals"]
+    assert totals["direct_copy"] == 1 and totals["sdk_replay"] == 2
+    assert totals["fallback_scenarios"]["fork_or_rewind"] == 1
+    assert summary["history_import_paths"] == report["history_import_paths"]
+
+
+def test_history_path_report_tolerates_projects_without_import_counts(tmp_path):
+    from wandb_migrate.batch import _batch_history_import_paths, history_import_paths
+
+    (tmp_path / "manifest.json").write_text("[]")
+    assert history_import_paths(tmp_path) == {}
+    report = _batch_history_import_paths([
+        {"source": "a/b", "target": "c/d", "history_import_paths": {}},
+        {"source": "a/e", "target": "c/f", "history_import_paths": {
+            "import": {"direct_copy": 1, "sdk_replay": 2},
+        }},
+    ])
+    assert report["totals"]["direct_copy"] == 1
+    assert report["totals"]["sdk_replay"] == 2
+    assert "a/b -> c/d" not in report["projects"]

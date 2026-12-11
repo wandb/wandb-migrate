@@ -1608,3 +1608,39 @@ def test_export_runs_forwards_history_import(monkeypatch, tmp_path, capsys, argv
     main(["export-runs", "a/b", "c/d", "--out", str(tmp_path), *argv])
 
     assert seen["history_import"] == expected
+
+
+@pytest.mark.parametrize(("argv", "expected"), [([], "sdk"), (["--history-import", "native"], "native")])
+def test_import_runs_forwards_history_import(monkeypatch, tmp_path, capsys, argv, expected) -> None:
+    calls = _record_import_bundle(
+        monkeypatch, "RunBundleImporter", tmp_path / "target" / "mapping.json"
+    )
+    assert main(["import-runs", str(tmp_path), *argv]) == 0
+    capsys.readouterr()
+    assert calls[0]["history_import"] == expected
+
+
+@pytest.mark.parametrize("command", ["migrate", "migrate-batch"])
+@pytest.mark.parametrize(("argv", "expected"), [([], "sdk"), (["--history-import", "native"], "native")])
+def test_pipeline_commands_forward_history_import(monkeypatch, tmp_path, command, argv, expected) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeOrchestrator:
+        def __init__(self, options):
+            captured["options"] = options
+
+        def run(self) -> int:
+            return 0
+
+    monkeypatch.setattr("wandb_migrate.cli.MigrateOrchestrator", FakeOrchestrator)
+    monkeypatch.setattr("wandb_migrate.cli.BatchMigrateOrchestrator", FakeOrchestrator)
+    for name in ("WANDB_SRC_BASE_URL", "WANDB_SRC_API_KEY", "WANDB_DST_BASE_URL", "WANDB_DST_API_KEY"):
+        monkeypatch.setenv(name, "set")
+    if command == "migrate":
+        args = ["migrate", "a/b", "c/d", "--out", str(tmp_path)]
+    else:
+        pairs = tmp_path / "pairs.txt"
+        pairs.write_text("a/b c/d\n")
+        args = ["migrate-batch", str(pairs)]
+    assert main([*args, *argv]) == 0
+    assert captured["options"].history_import == expected

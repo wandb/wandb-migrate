@@ -98,6 +98,7 @@ REASON_CATEGORIES = {
     "source_credentials_unavailable": CATEGORY_UNAVAILABLE,
     "native_reader_unavailable": CATEGORY_UNAVAILABLE,
     "target_unavailable": CATEGORY_UNAVAILABLE,
+    "target_rejected": CATEGORY_UNAVAILABLE,
     # Direct copy.
     "keys_info_matches_footers": CATEGORY_NATIVE,
 }

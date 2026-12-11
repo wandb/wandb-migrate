@@ -17,12 +17,20 @@ from typing import Any, Callable, Iterable, Iterator
 
 from wandb_migrate import __version__
 from wandb_migrate import target_precheck
+from wandb_migrate.native_history_adapter import (
+    native_source_is_pinned,
+    native_submission_info,
+    read_ledger_entries,
+    try_native_import,
+)
 from wandb_migrate.native_history_bundle import (
+    KEYS_INFO_FILE as NATIVE_KEYS_INFO_FILE,
     PARTITION_DIR as NATIVE_PARTITION_DIR,
     SPEC_FILE as NATIVE_SPEC_FILE,
     finalize_native_snapshot,
     native_source_probe,
     stage_native_snapshot,
+    summarize_history_import_paths,
     summarize_native_eligibility,
     unavailable_eligibility,
 )
@@ -368,6 +376,8 @@ class RunBundleExporter:
         )
         index_path = bundle_root / RUNS_INDEX
         index_path.parent.mkdir(parents=True, exist_ok=True)
+        # Left over from an aborted unscoped pass; rebuilt passes own it.
+        index_path.with_name("index.previous.jsonl").unlink(missing_ok=True)
 
         # len() on the paginator reads totalCount off the first page and
         # caches that page, so the export loop reuses it: no extra round trip.
@@ -419,7 +429,11 @@ class RunBundleExporter:
             # Unscoped exports rebuild the whole bundle. Delay removal until
             # the complete unique source set is known: an unstable paginator
             # must not destroy an earlier usable index before failing closed.
-            index_path.unlink()
+            # The old index moves aside rather than deleting outright: a
+            # pending native submission pins its run's original index record
+            # (sidecar digest included), which the per-run pin check below
+            # still needs while the new index is only half written.
+            index_path.rename(index_path.with_name("index.previous.jsonl"))
 
         count = 0
         exported = 0
@@ -574,6 +588,7 @@ class RunBundleExporter:
             manifest["export_timing"] = stopwatch.timing()
             manifest["native_history_eligibility"] = summarize_native_eligibility(_read_jsonl(index_path))
             _write_json(bundle_root / "manifest.json", manifest)
+        index_path.with_name("index.previous.jsonl").unlink(missing_ok=True)
         emit(
             f"export complete ({exported}/{count} runs exported"
             f"{f', {len(failed)} failed' if failed else ''}) "
@@ -615,6 +630,7 @@ class RunBundleImporter:
         allow_unmapped_sweeps: bool = False,
         replace_existing: bool = False,
         stop_on_server_pressure: bool = False,
+        history_import: str = "sdk",
     ) -> Path:
         errors: list[dict[str, Any]] = []
         self.errors = errors
@@ -901,6 +917,7 @@ class RunBundleImporter:
                             incremental_tables=incremental_tables,
                             target_run_id=target_run_id,
                             target_overridden=target != spec.target,
+                            history_import=history_import,
                         )
                     if step_guard.dropped_rows:
                         emit(
@@ -912,10 +929,19 @@ class RunBundleImporter:
                     run_seconds = run_stopwatch.elapsed
                     history_rows = int(record.get("history_rows", 0) or 0)
                     renamed = f" -> {target_id}" if target_id != source_id else ""
+                    path_info = native_submission_info(bundle_root, target.path, target_id)
+                    path_note = ""
+                    if path_info.get("history_import_path") == "direct_copy":
+                        path_note = ", direct copy"
+                    elif history_import == "native" and path_info:
+                        path_note = (
+                            f", sdk replay ({path_info.get('history_import_reason')})"
+                        )
                     emit(
                         f"  imported {source_id}{renamed} in "
                         f"{format_duration(run_seconds)} ({history_rows} history rows"
-                        f"{throughput_suffix(history_rows, run_seconds, 'history rows')})"
+                        f"{throughput_suffix(history_rows, run_seconds, 'history rows')}"
+                        f"{path_note})"
                     )
                     status = LedgerStatus.SUCCESS
                     message = "imported"
@@ -927,6 +953,7 @@ class RunBundleImporter:
                     "target_id": target_id,
                     "source_name": record.get("name"),
                     "target_project": target.path,
+                    **native_submission_info(bundle_root, target.path, target_id),
                 }
                 ledger.append(
                     LedgerEvent(
@@ -951,7 +978,17 @@ class RunBundleImporter:
                     target_mutation_attempted
                     or bool(getattr(exc, _DESTRUCTIVE_REPAIR_ATTR, False))
                 )
+                native_resume = bool(getattr(exc, "native_history_resume_required", False))
+                if native_resume:
+                    ambiguous_pressure = False
+                    # A permanent commit failure keeps its destructive repair:
+                    # delete the destination run and migrate it again.
+                    destructive_repair_required = bool(
+                        getattr(exc, "native_history_permanent_failure", False)
+                    )
                 pressure_payload = _pressure_payload(pressure)
+                if native_resume:
+                    pressure_payload["native_history_resume_required"] = True
                 if ambiguous_pressure:
                     pressure_payload["ambiguous_server_pressure"] = True
                 error_detail = describe_exception(exc)
@@ -984,6 +1021,10 @@ class RunBundleImporter:
                     "target_project": target.path,
                     "status": f"error: {error_detail}",
                 }
+                if native_resume:
+                    error_entry["target_id"] = exc.target_run_id
+                    error_entry["native_history_job_id"] = exc.native_history_job_id
+                    error_entry["native_history_resume_required"] = True
                 if source_id in recreate_deleted and target_run_id is None:
                     # Id selection failed before a repair id was reserved.
                     error_entry["target_id"] = None
@@ -1057,6 +1098,8 @@ class RunBundleImporter:
         else:
             mapping["last_import"] = last_import
             atomic_write_json(mapping_path, mapping)
+        if apply:
+            record_history_import_paths(bundle_root, target.path)
         return mapping_path
 
 
@@ -1418,6 +1461,36 @@ class RunStateRepairer:
 
 def _export_run(run: Any, bundle_root: Path, options: RunExportOptions) -> dict[str, Any]:
     export_started = time.monotonic()
+    if native_source_is_pinned(bundle_root, run.id):
+        index_path = bundle_root / RUNS_INDEX
+        previous_path = index_path.with_name("index.previous.jsonl")
+        # During an unscoped re-export the original records live in the
+        # renamed previous index; outside it the live index is authoritative.
+        previous = next(
+            (item for item in _read_unique_run_records(previous_path) if item["id"] == run.id),
+            None,
+        ) if previous_path.exists() else None
+        if previous is None:
+            previous = next(
+                (item for item in _read_unique_run_records(index_path) if item["id"] == run.id),
+                None,
+            )
+        if previous is None:
+            raise ValueError("A native submission pins this source snapshot; restore its original bundle index")
+        pinned_dir = _record_dir(bundle_root, previous["bundle_path"])
+        spec_path = pinned_dir / NATIVE_SPEC_FILE
+        if spec_path.is_symlink() or not spec_path.exists() or _file_sha256(spec_path) != previous.get("native_history_spec_digest"):
+            raise ValueError("A native submission pins this source snapshot; restore its original sidecar")
+        from wandb_migrate.native_history_client import NativeHistoryClient
+        pinned_spec = json.loads(spec_path.read_text())
+        NativeHistoryClient.validate_object(
+            pinned_dir / NATIVE_PARTITION_DIR / NATIVE_KEYS_INFO_FILE,
+            pinned_spec["keys_info"]["size"],
+            pinned_spec["keys_info"]["sha256"],
+        )
+        for partition in pinned_spec["snapshot"]["partitions"]:
+            NativeHistoryClient.validate_partition(partition, pinned_dir / NATIVE_PARTITION_DIR)
+        return previous
     with phase("metadata_and_lineage"):
         run_dir = _run_dir(bundle_root, run.id)
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -1733,6 +1806,29 @@ def _materialize_staged_history(
     )
     os.replace(tmp, history_path)
     return conversion.rows, _file_sha256(history_path)
+
+
+def record_history_import_paths(bundle_root: Path, target_path: str) -> dict[str, Any]:
+    """Write this target's per-run path counts (direct copy vs SDK replay) to the manifest.
+
+    The import ledger is the source of truth; the summary is rebuilt from it
+    after every pass, so partition passes and reruns never double count.
+    """
+    entries = [
+        entry
+        for entry in read_ledger_entries(bundle_root)
+        if entry.get("target_project") == target_path
+    ]
+    summary = summarize_history_import_paths(entries)
+    manifest_path = bundle_root / "manifest.json"
+    if manifest_path.exists():
+
+        def _merge(current: dict[str, Any]) -> dict[str, Any]:
+            current["native_history_import"] = {"target": target_path, **summary}
+            return current
+
+        locked_update_json(manifest_path, _merge, default={})
+    return summary
 
 
 def ensure_history_jsonl(bundle_root: Path, record: dict[str, Any]) -> Path:
@@ -2388,6 +2484,11 @@ def _discard_partial_run_dir(bundle_root: Path, run_id: str) -> None:
     # nothing to clean up in that case anyway — _export_run refuses the same
     # id before it creates the directory.
     try:
+        if native_source_is_pinned(bundle_root, run_id):
+            return
+    except (OSError, ValueError, TypeError, AttributeError):
+        return
+    try:
         run_dir = _run_dir(bundle_root, run_id)
     except UnsafePathError:
         return
@@ -2514,6 +2615,22 @@ def prune_run_payloads(
     records = _read_unique_run_records(bundle_root / RUNS_INDEX)
     selected = _select_run_records(bundle_root, records, selected_ids, ())
     _require_strict_run_ids(selected, strict_run_ids)
+    # A pending native submission pins its staged snapshot: deleting it would
+    # strand the job (import rejects the pruned record, re-export refuses to
+    # rebuild while pinned). Refuse before any deletion, --force included.
+    pinned = sorted(
+        record["id"]
+        for record in selected
+        if native_source_is_pinned(bundle_root, record["id"])
+    )
+    if pinned:
+        preview = ", ".join(pinned[:10])
+        suffix = " ..." if len(pinned) > 10 else ""
+        raise ValueError(
+            f"{len(pinned)} selected run(s) have a pending native import and "
+            f"cannot be pruned: {preview}{suffix}. Let the import finish "
+            "first; a pinned snapshot is the only copy the job can resume."
+        )
     if not force:
         if not verification_reports:
             raise ValueError(
@@ -2764,6 +2881,7 @@ def _import_run(
     incremental_tables: str = "replay",
     target_run_id: str | None = None,
     target_overridden: bool = False,
+    history_import: str = "sdk",
 ) -> str:
     import wandb
 
@@ -2776,6 +2894,28 @@ def _import_run(
     # reserves deleted ids; everything else keeps the source id so target
     # URLs stay stable.
     run_id = target_run_id or source_id
+    native_id = try_native_import(
+        bundle_root,
+        _record_dir(bundle_root, record["bundle_path"]),
+        record,
+        target.path,
+        run_id,
+        native_enabled=history_import == "native",
+    )
+    if native_id is not None:
+        # Direct copy installed history, KeysInfo, config and summary. Console
+        # logs and system events ride the filestream under the same run id,
+        # independent of history, so replay them exactly as the SDK path does.
+        # Their trailing completion re-derives the run state from the source's
+        # exit code, which matches the state commit already wrote.
+        exit_code = _terminal_exit_code(metadata.get("state"))
+        timed_call("system_events", import_run_system_events, bundle_root, record, target,
+                   run_id=native_id, exitcode=exit_code)
+        timed_call("console_logs", import_run_console_logs, bundle_root, record, target,
+                   run_id=native_id, exitcode=exit_code)
+        return native_id
+    # SDK replay chosen: a direct-copy candidate has no history.jsonl yet.
+    ensure_history_jsonl(bundle_root, record)
 
     settings_kwargs: dict[str, Any] = {
         "silent": True,
@@ -2928,7 +3068,9 @@ def _import_run(
         summary = strip_media_placeholders(metadata.get("summary") or {}) or {}
         if summary:
             timed_call("summary_update", run.summary.update, summary)
-        run.summary["wandb_migrate_source_project"] = metadata.get("url")
+        # A second migration must preserve the first migration's provenance.
+        if "wandb_migrate_source_project" not in summary:
+            run.summary["wandb_migrate_source_project"] = metadata.get("url")
         state = metadata.get("state")
         exit_code = _terminal_exit_code(state)
         if exit_code:
@@ -4484,14 +4626,14 @@ def _canonical_numbers(value: Any) -> Any:
     """Integral floats compare as their int value; everything else stays.
 
     The backend returns integral numbers it stored as float64 with a ``.0``
-    suffix while the bundle records ints, and the two are the same value.
-    Non-finite floats compare as their staged token spellings; ``bool`` is an
+    suffix while the bundle's staged Parquet gives ints, and the two are the
+    same value. NaN/inf and non-integral floats are untouched; ``bool`` is an
     int subclass but must stay a bool.
     """
     if isinstance(value, bool):
         return value
     if isinstance(value, float):
-        # Staged history emits non-finite cells as the JSON tokens "NaN",
+        # Staged Parquet emits non-finite cells as the JSON tokens "NaN",
         # "Infinity" and "-Infinity"; the API read path returns real floats.
         if value != value:  # NaN
             return "NaN"
@@ -4501,7 +4643,7 @@ def _canonical_numbers(value: Any) -> Any:
             return "-Infinity"
     if isinstance(value, (int, float)):
         # Large numbers round-trip through Arrow/float64 with last-digit drift
-        # (…82e+39 bundled vs …8e+39 served; a 16-digit int 3 lower on the API);
+        # (…82e+39 staged vs …8e+39 served; a 16-digit int 3 lower on the API);
         # 15 significant digits absorbs it while every smaller discrepancy
         # still compares exactly. Any float above 2**53 is integral, so the
         # int canonicalization runs on the significant-digit-rounded value.
@@ -4520,9 +4662,8 @@ def _comparable_row(row: dict[str, Any]) -> dict[str, Any]:
     Media placeholders re-upload under target-local paths/artifact refs, so
     only their stable content fields compare; floats are rounded so backend
     re-serialization precision drift does not fail parity. Union-encoded
-    cells, non-finite spellings and integral-float spellings are
-    canonicalized because they are server serialization of the same stored
-    value, not drift.
+    cells and integral-float spellings are canonicalized because both are
+    server serialization of the same stored value, not drift.
     """
     return _round_floats(
         _canonical_numbers(normalize_media_for_compare(_decode_union_value(row)))

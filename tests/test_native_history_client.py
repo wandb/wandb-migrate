@@ -522,3 +522,91 @@ def test_file_digests_md5_not_for_security(tmp_path, monkeypatch):
     size, sha256, md5 = NativeHistoryClient.file_digests(path)
     assert calls == [{"usedforsecurity": False}]
     assert md5 == real_md5(b"data", usedforsecurity=False).hexdigest()
+@pytest.mark.parametrize("resume", [False, True])
+def test_native_only_command_uploads_and_commits(credentials, tmp_path, monkeypatch, capsys, resume):
+    """The standalone ``main()`` validates local bytes, creates (or resumes) a
+    job, uploads the staged objects and commits to the same run."""
+    from wandb_migrate import native_history_client as module
+
+    payload = b"PAR1fixturePAR1"
+    (tmp_path / "p.parquet").write_bytes(payload)
+    (tmp_path / "keys_info.json").write_bytes(b"{}")
+    spec = {
+        "run_name": "source",
+        "keys_info": {"size": 2, "sha256": hashlib.sha256(b"{}").hexdigest()},
+        "snapshot": {"partitions": [{
+            "name": "p.parquet", "size": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }]},
+    }
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec))
+    if resume:
+        responses = [
+            Response(body={"job": {"id": 17, "state": "SUCCEEDED"}, "uploads": []}),
+        ]
+    else:
+        responses = [
+            Response(body={
+                "job": {"id": 17, "state": "STAGING"},
+                "uploads": [{"partition_name": "p.parquet", "state": "SELECTED"}],
+            }),
+            Response(),
+            Response(body={"id": 17, "state": "SUCCEEDED"}),
+        ]
+    session = Session(responses)
+    client = NativeHistoryClient("team/project", session=session)
+    monkeypatch.setattr(module, "NativeHistoryClient", lambda _: client)
+    argv = ["native-import", "team/project", str(path), str(tmp_path),
+            "--idempotency-key", "stable"]
+    if resume:
+        argv += ["--job-id", "17"]
+    monkeypatch.setattr("sys.argv", argv)
+    module.main()
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["state"] == "SUCCEEDED"
+
+
+def test_native_only_command_rejects_a_different_resume_job(credentials, tmp_path, monkeypatch, capsys):
+    from wandb_migrate import native_history_client as module
+
+    (tmp_path / "keys_info.json").write_bytes(b"{}")
+    spec = {
+        "run_name": "source",
+        "keys_info": {"size": 2, "sha256": hashlib.sha256(b"{}").hexdigest()},
+        "snapshot": {"partitions": []},
+    }
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec))
+    session = Session([Response(body={"job": {"id": 99, "state": "SUCCEEDED"}, "uploads": []})])
+    client = NativeHistoryClient("team/project", session=session)
+    monkeypatch.setattr(module, "NativeHistoryClient", lambda _: client)
+    monkeypatch.setattr("sys.argv", [
+        "native-import", "team/project", str(path), str(tmp_path),
+        "--idempotency-key", "stable", "--job-id", "17",
+    ])
+    with pytest.raises(SystemExit):
+        module.main()
+    assert "different job" in capsys.readouterr().err
+
+
+def test_native_only_command_fails_when_target_lacks_the_route(credentials, tmp_path, monkeypatch, capsys):
+    from wandb_migrate import native_history_client as module
+
+    (tmp_path / "keys_info.json").write_bytes(b"{}")
+    spec = {
+        "run_name": "source",
+        "keys_info": {"size": 2, "sha256": hashlib.sha256(b"{}").hexdigest()},
+        "snapshot": {"partitions": []},
+    }
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec))
+    session = Session([Response(404, b"404 page not found\n")])
+    client = NativeHistoryClient("team/project", session=session)
+    monkeypatch.setattr(module, "NativeHistoryClient", lambda _: client)
+    monkeypatch.setattr("sys.argv", [
+        "native-import", "team/project", str(path), str(tmp_path),
+        "--idempotency-key", "stable",
+    ])
+    with pytest.raises(SystemExit):
+        module.main()
+    assert "http 404" in capsys.readouterr().err.lower()

@@ -73,6 +73,9 @@ def audit_exact_parity(
     lineage_report: dict[str, Any] | None = None,
     reports_report: dict[str, Any] | None = None,
     sweeps_report: dict[str, Any] | None = None,
+    native_history_ledger: dict[str, Any] | None = None,
+    active_run_ids: set[str] | None = None,
+    target_projects: set[str] | None = None,
 ) -> dict[str, Any]:
     run_summary = (run_report or {}).get("summary") or {}
     artifact_summary = (artifact_report or {}).get("summary") or {}
@@ -210,6 +213,43 @@ def audit_exact_parity(
             }
         )
 
+    # A native (direct-copy) import that never reached SUCCEEDED left the
+    # destination run with a reserved identity and no history. The run
+    # verifier reads history back and will fail the row count, but the
+    # server's error code says why, so surface it here.
+    unfinished = [
+        {
+            "run": entry.get("target_run_id") or identity,
+            "state": entry.get("state"),
+            "error_code": entry.get("error_code"),
+            "error_message": entry.get("error_message"),
+        }
+        for identity, entry in ((native_history_ledger or {}).get("imports") or {}).items()
+        if entry.get("mode") == "NATIVE"
+        and entry.get("state") != "SUCCEEDED"
+        # Historical jobs stay in the ledger for diagnosis; only jobs whose
+        # destination is the run currently mapped for this bundle's target
+        # gate the audit. A failed job repaired under a fresh id must not
+        # block once its replacement verifies.
+        and (
+            active_run_ids is None
+            or (entry.get("target_run_id") or identity) in active_run_ids
+        )
+        and (
+            target_projects is None
+            or entry.get("target_project") in target_projects
+        )
+    ]
+    if unfinished:
+        blockers.append(
+            {
+                "surface": "runs",
+                "kind": "native_history_import_unfinished",
+                "count": len(unfinished),
+                "imports": unfinished[:100],
+            }
+        )
+
     blockers = [_classify_blocker(blocker) for blocker in blockers]
     exact = not blockers
     server_enforced_count = sum(
@@ -252,6 +292,7 @@ def audit_exact_parity(
             "sweeps_checked": int(sweeps_summary.get("sweeps_checked") or 0),
             "sweeps_ok": int(sweeps_summary.get("sweeps_ok") or 0),
             "sweeps_failed": int(sweeps_summary.get("sweeps_failed") or 0),
+            "native_history_imports_unfinished": len(unfinished),
             "blocker_count": len(blockers),
             "server_enforced_blocker_count": server_enforced_count,
             "pipeline_actionable_blocker_count": pipeline_actionable_count,
@@ -338,12 +379,26 @@ def audit_exact_parity_files(
     lineage_report = _read_json(lineage_report_path) if lineage_report_path.exists() else None
     reports_report = _read_json(reports_report_path) if reports_report_path.exists() else None
     sweeps_report = _read_json(sweeps_report_path) if sweeps_report_path.exists() else None
+    ledger_path = bundle_root / "target" / "native_history_imports.json"
+    native_history_ledger = _read_json(ledger_path) if ledger_path.exists() else None
+    mapping_path = bundle_root / "target" / "mapping.json"
+    mapping = _read_json(mapping_path) if mapping_path.exists() else {}
+    run_mappings = list((mapping.get("runs") or {}).values())
+    active_run_ids = {
+        m.get("target_id") for m in run_mappings if m.get("target_id")
+    } or None
+    target_projects = {
+        m.get("target_project") for m in run_mappings if m.get("target_project")
+    } or None
     audit = audit_exact_parity(
         run_report=run_report,
         artifact_report=artifact_report,
         lineage_report=lineage_report,
         reports_report=reports_report,
         sweeps_report=sweeps_report,
+        native_history_ledger=native_history_ledger,
+        active_run_ids=active_run_ids,
+        target_projects=target_projects,
     )
     if out:
         _write_json(out, audit)

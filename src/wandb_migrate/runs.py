@@ -2883,6 +2883,17 @@ def _delete_run_payload(run_dir: Path, *, delete: bool = True) -> int:
         )
         if delete:
             shutil.rmtree(files_dir, ignore_errors=True)
+    # Native table staging: the rewritten remap snapshot and the referenced
+    # artifact payloads are payload too; the spec/ledger entry above kept the
+    # pending-submission protection.
+    for name in ("native_artifacts", "native_history_remap"):
+        extra = run_dir / name
+        if extra.exists():
+            freed += sum(
+                item.stat().st_size for item in extra.rglob("*") if item.is_file()
+            )
+            if delete:
+                shutil.rmtree(extra, ignore_errors=True)
     return freed
 
 
@@ -3467,7 +3478,13 @@ def _verify_run(
             }
             result["mismatches"].extend(_run_file_mismatches(expected_files, target_files))
 
-    if native_submission_info(bundle_root, target.path, lookup_id).get("history_import_path") == "direct_copy":
+    if (
+        native_submission_info(bundle_root, target.path, lookup_id).get("history_import_path")
+        == "direct_copy"
+        # The ledger entry survives an SDK re-export, which removes the sidecar;
+        # only records that still claim a native spec get native verification.
+        and record.get("native_history_spec_digest")
+    ):
         if record.get("payload_pruned"):
             result["native_media_metadata_skipped"] = "payload pruned: native spec not available"
         else:

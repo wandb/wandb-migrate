@@ -661,7 +661,7 @@ def test_export_rejected_after_staging_converts_the_single_download(tmp_path, mo
     # history.jsonl instead of a second fetch.
     monkeypatch.setattr(
         runs, "_export_run_media",
-        lambda run, run_dir, media_paths, placeholders, options, table_refs=None: {"downloaded": 1, "errors": 0},
+        lambda run, run_dir, media_paths, placeholders, options, table_refs=None: {"downloaded": 1, "errors": 1},
     )
     bundle, record, downloads, _ = export_run(tmp_path, monkeypatch)
     run_dir = bundle / "runs" / "source"

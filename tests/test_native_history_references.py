@@ -229,3 +229,19 @@ def test_nested_client_artifact_string_is_rejected():
     with pytest.raises(IneligibleReferences) as error:
         collect_references([], cells)
     assert error.value.reason == "unsupported_artifact_reference_cell"
+
+
+def test_remap_rejects_traversal_partition_name(tmp_path):
+    """A bundle-supplied partition name must not escape the remap dir (unsafe input)."""
+    from wandb_migrate.native_history_references import remap_for_destination
+    from wandb_migrate.paths import UnsafePathError
+
+    run_dir = tmp_path / "run"
+    part = run_dir / "native_history"
+    part.mkdir(parents=True)
+    spec = {
+        "snapshot": {"partitions": [{"name": "../escape.parquet"}]},
+        "references": {"artifacts": [{"client_id": "cid_1", "sequence_client_id": "seq_1", "files": []}]},
+    }
+    with pytest.raises(UnsafePathError):
+        remap_for_destination(spec, run_dir, part, "dest", {"cid_1"})

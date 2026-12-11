@@ -597,6 +597,7 @@ wandb-migrate export-runs [-h] --out OUT
                           [--include-internal-keys]
                           [--media {none,all}]
                           [--media-workers N]
+                          [--history-import {sdk,native}]
                           [--history-source {auto,artifact,scan}]
                           [--system-events {none,all}]
                           [--console-logs {none,all}]
@@ -640,6 +641,7 @@ silently claiming omitted runs as successes.
 | `--include-internal-keys` | Also export W&B-internal keys (keys starting with `_`, such as `_runtime` and `_timestamp`) in config, summary, and history rows. Filtered out by default. `_step` is always kept regardless, because it is the log step the user chose with `run.log(..., step=N)`. |
 | `--media {none,all}` | Download run-file bytes for history/summary media (images, tables, HTML, audio, video, ...) into the bundle so `import-runs` can re-log them. Default: `all`. |
 | `--media-workers N` | Number of media files and `run_table` artifacts downloaded in parallel per run. Each in-flight download uses disk in a temp cache before moving into the bundle, so keep roughly N times the largest media file free. Default: `32`. |
+| `--history-import {sdk,native}` | `sdk` (default) stages nothing extra. `native` downloads each run's history artifact once; a run that passes the direct-copy checks gets its Parquet and the source's stored KeysInfo staged instead of `history.jsonl`, for a later native import. Runs with media, table, artifact-reference or other unsupported surfaces stay on SDK replay, and each run's path and fallback reason are counted in the manifest. |
 | `--history-source {auto,artifact,scan}` | Where history rows come from. `artifact` reads the run's `wandb-history` internal artifact — one bulk parquet download on the artifact-egress path instead of the server-throttled paginated scan — and fails the run when no history artifact exists. `scan` always uses `run.scan_history`. `auto` uses the artifact when the run logged one (finished/crashed runs do; running runs and older self-hosted backends may not) and its highest `_step` matches the run's `lastHistoryStep`, and falls back to the scan otherwise (no artifact, a snapshot missing its tail, or a source that does not report `lastHistoryStep`). `artifact` fails the run in those cases instead. Either way `history.jsonl` is byte-identical: integral parquet floats coerce to the ints the scan endpoint serves. Default: `auto`. |
 | `--system-events {none,all}` | Download exact system-metrics rows into `wandb-events.jsonl` so `import-runs` can replay them via filestream. Default: `all`. |
 | `--console-logs {none,all}` | Download exact console-log rows into `console_logs.jsonl` so `import-runs` can replay them via filestream. Default: `all`. |

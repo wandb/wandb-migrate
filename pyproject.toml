@@ -36,6 +36,11 @@ dependencies = [
 [project.scripts]
 wandb-migrate = "wandb_migrate.cli:main"
 
+[project.optional-dependencies]
+native-parquet = [
+    "pyarrow>=19",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.4.0",

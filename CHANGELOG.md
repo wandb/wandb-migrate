@@ -182,6 +182,12 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Added
 
+- `export-runs --history-import native` stages a native Parquet snapshot and
+  the source's stored KeysInfo per eligible run instead of `history.jsonl`
+  (`native_history_bundle`): snapshot eligibility checks and reasons, the
+  spec sidecar, per-run and manifest eligibility summaries. Runs with media,
+  table, artifact-reference or otherwise unsupported surfaces stay on SDK
+  replay.
 - Added a native history HTTP client (`native_history_client`) for the
   server's native history import API: job create (idempotent, returning the
   job's current state and upload receipts, with 429 retry honoring

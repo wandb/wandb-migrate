@@ -67,6 +67,7 @@ from wandb_migrate.reports import (
     ReportParityVerifier,
 )
 from wandb_migrate.runs import (
+    HISTORY_IMPORT_MODES,
     RunBundleExporter,
     RunBundleImporter,
     RunExportOptions,
@@ -262,6 +263,22 @@ def _apply_source_read_flags(args: argparse.Namespace) -> str | None:
     if page_size is not None and page_size < 1:
         return "--history-page-size must be >= 1"
     return None
+
+
+def _add_history_import_flag(parser: argparse.ArgumentParser, *, stage: str) -> None:
+    """--history-import, shared so every command defaults to SDK replay."""
+    parser.add_argument(
+        "--history-import",
+        choices=list(HISTORY_IMPORT_MODES),
+        default="sdk",
+        help=(
+            f"How run history is imported ({stage}). 'sdk' (default): replay "
+            "history through the W&B SDK. 'native': stage native Parquet "
+            "snapshots at export and submit eligible runs to the target's "
+            "history import API, using SDK replay for the rest. A run whose "
+            "native submission is pending must keep 'native' to resume."
+        ),
+    )
 
 
 def _add_migrate_pipeline_flags(parser: argparse.ArgumentParser) -> None:
@@ -744,6 +761,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "keep roughly N times the largest media file free. Default: 32."
         ),
     )
+    _add_history_import_flag(export, stage="native snapshots are staged only with 'native'")
     export.add_argument(
         "--history-source",
         choices=["auto", "artifact", "scan"],
@@ -1917,6 +1935,7 @@ def _handle_export(args: argparse.Namespace) -> int:
         "media_workers": args.media_workers,
         "run_files": args.run_files,
         "history_source": args.history_source,
+        "history_import": args.history_import,
         "download_system_events": args.system_events == "all",
         "download_console_logs": args.console_logs == "all",
         "run_ids": run_ids,

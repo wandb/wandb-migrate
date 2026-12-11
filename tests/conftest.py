@@ -12,6 +12,16 @@ from wandb_migrate.source_reads import (
 
 
 @pytest.fixture(autouse=True)
+def isolated_native_history_checks() -> None:
+    """Forget the once-per-process source direct-copy check."""
+    from wandb_migrate.native_history_bundle import reset_native_source_probes
+
+    reset_native_source_probes()
+    yield
+    reset_native_source_probes()
+
+
+@pytest.fixture(autouse=True)
 def instant_sleep(monkeypatch) -> None:
     """No-op time.sleep so verify settle loops don't stall the suite.
 

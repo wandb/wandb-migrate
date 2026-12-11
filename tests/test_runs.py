@@ -6472,3 +6472,15 @@ def test_verify_native_bookkeeping_files_handles_target_download_errors(
     mismatches = verify_native_bookkeeping_files(run_dir, TargetRun())
 
     assert any(expected_error in item for item in mismatches)
+
+
+def test_export_run_files_error_details_scrub_signed_urls() -> None:
+    # Download errors can embed signed URLs carrying credentials; manifests
+    # must never persist them.
+    from wandb_migrate import runs as runs_mod
+
+    assert (
+        runs_mod._scrub_url_text("GET https://signed.example/x?sig=SECRET failed")
+        == "GET [redacted-url] failed"
+    )
+    assert runs_mod._scrub_url_text("no url") == "no url"

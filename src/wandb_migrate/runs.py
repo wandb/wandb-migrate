@@ -2183,6 +2183,11 @@ def _run_file_in_scope(name: str, mode: str) -> bool:
     return True  # mode == "all"
 
 
+def _scrub_url_text(text: str) -> str:
+    """Remove URLs (which may carry signed-URL credentials) from error text."""
+    return re.sub(r"https?://\S+", "[redacted-url]", text)
+
+
 def _export_run_files(
     run: Any,
     run_dir: Path,
@@ -2286,7 +2291,7 @@ def _export_run_files(
             local.unlink(missing_ok=True)
             manifest["errors"] += 1
             manifest.setdefault("error_details", []).append(
-                {"name": name, "error": str(exc)[:200]}
+                {"name": name, "error": _scrub_url_text(str(exc)[:200])}
             )
     manifest_path = (
         run_dir / BOOKKEEPING_FILES_MANIFEST
@@ -3573,18 +3578,19 @@ def _verify_run(
     if (
         native_submission_info(bundle_root, target.path, lookup_id).get("history_import_path")
         == "direct_copy"
-        # The ledger entry survives an SDK re-export, which removes the sidecar;
-        # only records that still claim a native spec get native verification.
-        and record.get("native_history_spec_digest")
     ):
-        if record.get("payload_pruned"):
-            result["native_media_metadata_skipped"] = "payload pruned: native spec not available"
-        else:
-            result["mismatches"].extend(
-                verify_native_run_files(
-                    _record_dir(bundle_root, record["bundle_path"]) / NATIVE_SPEC_FILE, target_run
+        # The ledger entry survives an SDK re-export, which removes the
+        # sidecar; only records that still claim a native spec get native
+        # file verification.
+        if record.get("native_history_spec_digest"):
+            if record.get("payload_pruned"):
+                result["native_media_metadata_skipped"] = "payload pruned: native spec not available"
+            else:
+                result["mismatches"].extend(
+                    verify_native_run_files(
+                        _record_dir(bundle_root, record["bundle_path"]) / NATIVE_SPEC_FILE, target_run
+                    )
                 )
-            )
         bookkeeping_mismatches = verify_native_bookkeeping_files(
             _record_dir(bundle_root, record["bundle_path"]),
             target_run,

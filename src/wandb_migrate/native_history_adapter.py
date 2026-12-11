@@ -32,6 +32,7 @@ from wandb_migrate.native_history_references import (
     taken_client_ids,
 )
 from wandb_migrate.run_bookkeeping import (
+    BOOKKEEPING_FILES_MANIFEST,
     prepare_bookkeeping_files,
     upload_prepared_bookkeeping_files,
 )
@@ -286,7 +287,12 @@ def try_native_import(
         return None
     if _native_succeeded(previous):
         # Already imported natively; a pruned or re-exported bundle must not
-        # resubmit or SDK-replay it.
+        # resubmit or SDK-replay it. Bookkeeping files are still (re-)uploaded:
+        # a re-export staged to repair a failed upload would otherwise never
+        # reach the target.
+        if (run_dir / BOOKKEEPING_FILES_MANIFEST).exists():
+            staged, root = prepare_bookkeeping_files(run_dir)
+            upload_prepared_bookkeeping_files(staged, root, project, run_name)
         return run_name
     native_pending = previous is not None and previous.get("mode") == "NATIVE"
     if not native_enabled:

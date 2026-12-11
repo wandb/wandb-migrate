@@ -893,3 +893,78 @@ def test_pending_metadata_import_resumes_by_creating_again(bundle):
     client = Client(root)
     assert invoke(bundle, client) == "source"
 
+
+
+def test_succeeded_import_reuploads_reexported_bookkeeping(bundle, monkeypatch):
+    # A re-export staged to repair a failed bookkeeping upload must still reach
+    # the target even though the ledger entry is already SUCCEEDED.
+    root, run_dir, record = bundle
+    ledger = root / "target" / LEDGER_FILE
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    identity = hashlib.sha256(
+        json.dumps(
+            ["https://target.example.com", "team/project", "source"],
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    ledger.write_text(
+        json.dumps(
+            {
+                "imports": {
+                    identity: {
+                        "mode": "NATIVE",
+                        "state": "SUCCEEDED",
+                        "job_id": 1,
+                        "spec_sha256": "x",
+                        "idempotency_key": "dc-" + identity,
+                        "target_project": "team/project",
+                        "target_run_id": "source",
+                        "source_id": "source",
+                    }
+                }
+            }
+        )
+    )
+    bookkeeping_dir = run_dir / "bookkeeping_files"
+    bookkeeping_dir.mkdir()
+    path = bookkeeping_dir / "config.yaml"
+    path.write_bytes(b"model: test\n")
+    (run_dir / "bookkeeping_files_manifest.json").write_text(
+        json.dumps(
+            {
+                "downloaded": 1,
+                "errors": 0,
+                "files": [
+                    {
+                        "name": "config.yaml",
+                        "size": path.stat().st_size,
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    }
+                ],
+            }
+        )
+    )
+    uploads = []
+
+    class DestinationRun:
+        entity = "team"
+        project = "project"
+        id = "source"
+
+        def upload_file(self, upload_path, root):
+            uploads.append(upload_path)
+
+    api = SimpleNamespace(
+        run=lambda _name: DestinationRun(),
+        client=SimpleNamespace(
+            execute=lambda *args, **kwargs: {"markRunFilesUploaded": {"success": True}}
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(Api=lambda: api))
+
+    class NoCreate:
+        def create(self, *a, **k):
+            raise AssertionError("a succeeded entry must not create or commit")
+
+    assert invoke(bundle, NoCreate()) == "source"
+    assert uploads == [str(path)]

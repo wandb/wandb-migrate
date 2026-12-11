@@ -182,6 +182,14 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Added
 
+- Added a native history HTTP client (`native_history_client`) for the
+  server's native history import API: job create (idempotent, returning the
+  job's current state and upload receipts, with 429 retry honoring
+  `Retry-After` and pre-acceptance `error_code` classification into
+  unavailable/limits exceptions), staged partition and KeysInfo upload,
+  commit with lost-response probing, and source-side KeysInfo fetch, with
+  file digest helpers and `X-Wandb-Application` request headers. Library
+  code only — no CLI wiring yet.
 - `wandb-migrate --version` prints the release, the pinned W&B SDK and the
   Python version.
 - Quality gate `scripts/check.sh` runs before every commit

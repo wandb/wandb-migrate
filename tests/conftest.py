@@ -12,6 +12,19 @@ from wandb_migrate.source_reads import (
 
 
 @pytest.fixture(autouse=True)
+def fresh_target_api_cache() -> None:
+    """Drop cached ``wandb.Api`` clients so a fake Api never leaks across tests.
+
+    ``run_bookkeeping`` keeps one Api per process and credential pair; the
+    suite runs in one process, so a monkeypatched ``wandb.Api`` from an earlier
+    test would otherwise answer every later upload.
+    """
+    from wandb_migrate import run_bookkeeping
+
+    run_bookkeeping._target_apis.clear()
+
+
+@pytest.fixture(autouse=True)
 def isolated_native_history_checks() -> None:
     """Forget the once-per-process source and target direct-copy checks."""
     from wandb_migrate.native_history_adapter import reset_target_capabilities

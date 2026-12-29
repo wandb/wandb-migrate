@@ -25,9 +25,17 @@ under **Unreleased** (`scripts/check.sh` enforces it).
   collection (same entry filename, different contents); the collision is
   detected before any artifact download, so no native intent or job is
   created.
+- `import-artifacts` re-uploads a direct-copy run's staged bookkeeping files
+  after resuming it to log an artifact, so the resume session's regenerated
+  files no longer replace the preserved source bytes.
+- Native direct-copy bookkeeping uploads are now reported through
+  `markRunFilesUploaded` so they are indexed on targets without bucket
+  storage events, and `import-lineage` re-uploads them after resuming a
+  direct-copy run so the source bytes remain the run's last write.
+- Native direct-copy imports now preserve and verify the source run's
+  bookkeeping files, including requirements.txt, with resumable uploads.
 - Native history import now copies notes, group and job type with the run
-  metadata. Destinations that do not advertise support for these fields use
-  SDK replay before submission; sweep membership still uses SDK replay.
+  metadata; sweep membership still uses SDK replay.
 
 ### Changed
 

@@ -282,14 +282,20 @@ class NativeHistoryClient(_HttpJsonClient):
         )
 
     def create(
-        self, key: str, spec: dict, *, sleep: Callable[[float], None] = time.sleep
+        self,
+        key: str,
+        spec: dict,
+        *,
+        page_token: str | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> dict:
         """Create or re-find the job for ``key``; returns ``{"job", "uploads"}``.
 
         Create is idempotent on the key, so repeating it serves resume and
         lost-response recovery: the response always carries the job's current
-        state and its upload receipts. A structured 404 is the handler
-        answering that the target project does not exist yet
+        state and one page of upload receipts. Repeat with the same key and
+        spec and the returned next_page_token to resume listing. On the first
+        page a structured 404 means the target project does not exist yet
         (TargetProjectMissing); an unstructured 404 means the route is absent
         or disabled (NativeImportUnavailable). A pre-acceptance 422 with an
         `error_code` classifies into NativeImportUnavailable or
@@ -321,7 +327,8 @@ class NativeHistoryClient(_HttpJsonClient):
                     "",
                     operation="create",
                     json={"idempotency_key": key, "spec": spec},
-                    on_error=classify,
+                    on_error=classify if page_token is None else None,
+                    params={"page_token": page_token} if page_token is not None else None,
                 )
             except NativeHistoryError as exc:
                 if exc.status != 429:
@@ -477,6 +484,29 @@ def md5_hex_from_manifest(digest: str) -> str | None:
     return raw.hex() if len(raw) == 16 else None
 
 
+def collect_create_uploads(
+    first_page: dict, next_page: Callable[[str], dict]
+) -> dict:
+    """Collect Create receipts before choosing which staged files to upload."""
+    page = first_page
+    token = page.get("next_page_token")
+    if token is None or token == "":
+        return page
+    job_id = page["job"]["id"]
+    uploads = list(page["uploads"])
+    seen = set()
+    while token is not None and token != "":
+        if not isinstance(token, str) or token in seen:
+            raise ValueError("Parquet Create returned an invalid or repeated page token")
+        seen.add(token)
+        page = next_page(token)
+        if page["job"]["id"] != job_id or isinstance(page["job"]["id"], bool):
+            raise ValueError("Parquet Create pagination returned a different job")
+        uploads.extend(page["uploads"])
+        token = page.get("next_page_token")
+    return {**page, "uploads": uploads}
+
+
 def upload_staged_objects(
     client: NativeHistoryClient,
     job_id: int,
@@ -509,4 +539,3 @@ def upload_staged_objects(
     for partition in spec["snapshot"]["partitions"]:
         if partition["name"] not in selected:
             put(client.upload, job_id, partition, directory)
-

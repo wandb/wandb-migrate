@@ -14,6 +14,7 @@ from wandb_migrate.native_history_client import (
     SourceKeysInfoClient,
     SourceKeysInfoRouteMissing,
     TargetProjectMissing,
+    collect_create_uploads,
     md5_hex_from_manifest,
     upload_staged_objects,
 )
@@ -128,6 +129,60 @@ def test_create_retries_429_then_succeeds(credentials):
     result = client.create("key", {}, sleep=lambda _: None)
     assert result["job"]["id"] == 5
     assert [call[0][0] for call in session.calls] == ["POST", "POST"]
+
+
+def test_create_continuation_posts_same_spec_and_key(credentials):
+    body = {"job": {"id": 5, "state": "STAGING"}, "uploads": []}
+    session = Session([Response(body=body), Response(404)])
+    client = NativeHistoryClient("team/project", session=session)
+    assert client.create("key", {"run_name": "r"}, page_token="5:next") == body
+    args, kwargs = session.calls[0]
+    assert args == ("POST", "https://target.example.com/history-imports/team/project")
+    assert kwargs["json"] == {"idempotency_key": "key", "spec": {"run_name": "r"}}
+    assert kwargs["params"] == {"page_token": "5:next"}
+    with pytest.raises(NativeHistoryError) as exc:
+        client.create("key", {}, page_token="5:next")
+    assert type(exc.value) is NativeHistoryError
+
+
+@pytest.mark.parametrize("count", [0, 100, 101, 1000])
+def test_collect_create_uploads_exact_boundaries(credentials, count):
+    receipts = [{"partition_name": f"{i:04d}", "state": "SELECTED"} for i in range(count)]
+    spec = {"run_name": "r"}
+    pages = []
+    for after in range(0, max(count, 1), 100):
+        body = {"job": {"id": 5, "state": "STAGING"}, "uploads": receipts[after:after + 100]}
+        if after + 100 < count:
+            body["next_page_token"] = f"5:{after + 100}"
+        pages.append(Response(body=body))
+    session = Session(pages)
+    client = NativeHistoryClient("team/project", session=session)
+    result = collect_create_uploads(
+        client.create("key", spec), lambda token: client.create("key", spec, page_token=token)
+    )
+    assert result["uploads"] == receipts
+    assert "next_page_token" not in result
+    assert [kwargs["params"] for _, kwargs in session.calls] == [
+        None, *({"page_token": f"5:{after}"} for after in range(100, count, 100))
+    ]
+    assert all(kwargs["json"] == {"idempotency_key": "key", "spec": spec}
+               for _, kwargs in session.calls)
+
+
+@pytest.mark.parametrize(
+    ("next_job", "token", "message"),
+    [
+        (6, "", "different job"),
+        (True, "", "different job"),
+        (5, "again", "repeated page token"),
+        (5, 0, "invalid or repeated page token"),
+    ],
+)
+def test_collect_create_uploads_rejects_inconsistent_pages(next_job, token, message):
+    first = {"job": {"id": 5}, "uploads": [], "next_page_token": "again"}
+    next_page = {"job": {"id": next_job}, "uploads": [], "next_page_token": token}
+    with pytest.raises(ValueError, match=message):
+        collect_create_uploads(first, lambda _: next_page)
 
 
 def test_create_429_stops_when_the_schedule_is_spent(credentials):

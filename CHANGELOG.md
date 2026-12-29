@@ -12,6 +12,9 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Changed
 
+- The native history HTTP client can follow Create continuation tokens to
+  collect upload receipts without exceeding the per-response size limit.
+
 - Upgraded pinned `wandb` SDK dependency to `wandb[media]==0.31.3` and
   configured every SDK session (`x_application="wandb-migrate"` via a shared
   `sdk_settings` helper and `WANDB__APPLICATION=wandb-migrate` in CLI startup)

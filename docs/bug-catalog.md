@@ -90,6 +90,7 @@ source of truth for the current counts; this page doesn't copy them.
 | `abort-terminate-workers-returns-before-exit` | **Python 3.14/3.15 review**: `_abort_partition_executor` returned right after calling Python 3.14's `ProcessPoolExecutor.terminate_workers()`, which clears `_processes` and sends `SIGTERM` without joining or escalating to `SIGKILL` | this change | false-success |
 | `abort-manager-thread-reap-race` | **CI Python 3.11 matrix**: `_ExecutorManagerThread` and `_abort_partition_executor` raced on `os.waitpid()` inside `Popen.poll()`, causing `process.kill()` to hit `ProcessLookupError` and return while `is_alive()` still reported `True` until the manager thread wrote `returncode` | this change | false-success |
 | `history-union-and-integral-float-false-mismatch` | **live verify of an SDK-replay migration**: target history spelled integral numbers as float64 (`4863104.0`), mixed-type columns as Arrow-union cells (`{"_type_float64": 1, …}`), and NaN as a float vs the `"NaN"` token while being value-identical to the source | decode union cells recursively, map non-finite floats to their token spellings, compare numbers at 15 significant digits with integral→int | tolerance-masks-drift |
+| `uncoded-create-rejection-sdk-replays-reserved-run` | A staging error returned an uncoded 400/409/413 after Create accepted the job | Keep the native submission pending; only coded pre-acceptance refusals allow per-run SDK replay | server-semantics |
 
 ## Open (known, tracked, not yet fixed)
 

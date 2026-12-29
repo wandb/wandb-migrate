@@ -10,6 +10,17 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ## [Unreleased]
 
+### Added
+
+- Added `import-runs`, `migrate`, and `migrate-batch` `--history-import
+  {relog,parquet}` (default `relog`): with `parquet`, runs that carry a staged native
+  snapshot are copied through the target's version-two history import API when
+  it is available and within its limits; every other run uses relog. Native
+  submissions are tracked in `target/native_history_imports.json` with
+  idempotent resume semantics — a pending job resumes on rerun, `FAILED` jobs
+  report a repair action, and `relog` mode refuses a run whose native submission
+  is pending rather than replaying it.
+
 ### Changed
 
 - The native history HTTP client can follow Create continuation tokens to
@@ -34,6 +45,10 @@ under **Unreleased** (`scripts/check.sh` enforces it).
   `docs/registry-runbook.md`.
 
 ### Fixed
+
+- Native history import now reads every Create receipt page before uploading,
+  and only falls back to SDK replay on a missing route or coded refusal before
+  acceptance. Ambiguous failures keep the original submission pending.
 
 - Run history verification compares values canonically: Arrow-union cells the
   server returns for mixed-type columns decode to their member value, `NaN`/

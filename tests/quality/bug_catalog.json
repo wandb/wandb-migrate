@@ -733,6 +733,17 @@
    "tests/test_runs.py::test_comparable_row_matches_nonfinite_spellings",
    "tests/test_runs.py::test_verify_run_accepts_union_encoded_and_integral_float_history"
   ]
- }
+ },
+  {
+   "id": "uncoded-create-rejection-sdk-replays-reserved-run",
+   "found": "A Create job accepted before staging failed could return an uncoded 400, 409 or 413 and cause SDK replay into its reserved run.",
+   "fix": "Only coded pre-acceptance rejections allow per-run SDK replay; uncoded failures retain the native submission.",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_native_history_adapter.py::test_create_coded_rejection_falls_back_to_sdk_for_that_run_only",
+    "tests/test_native_history_adapter.py::test_create_uncoded_rejection_keeps_native_intent"
+   ]
+  }
  ]
 }

@@ -1,9 +1,11 @@
 # Contributing to wandb-migrate
 
 Thank you for your interest in contributing to `wandb-migrate`! Bug reports and
-pull requests are welcome. For substantive changes, please open an
+pull requests from repository collaborators are welcome. For substantive changes, please open an
 [issue](https://github.com/wandb/wandb-migrate/issues) first to discuss the
 scope and expected behavior.
+
+The following steps apply only to authorized repository collaborators. For bug reports or feature requests, use [GitHub Issues](https://github.com/wandb/wandb-migrate/issues).
 
 ## Contributor License Agreement (CLA)
 

@@ -61,6 +61,28 @@
    ]
   },
   {
+   "id": "repeat-migration-overwrites-provenance",
+   "found": "large-run direct-copy validation: SDK fallback replaced the original source marker",
+   "fix": "this change",
+   "class": "identity-mapping",
+   "status": "fixed",
+   "guards": [
+    "tests/test_runs.py::test_import_preserves_existing_migration_provenance",
+    "tests/quality/test_parity_oracle.py::test_injected_provenance_key_is_allowed_only_on_the_target"
+   ]
+  },
+  {
+   "id": "system-event-null-padding-compaction-loss",
+   "found": "large-run direct-copy validation: 381 measurements fell to 180 after compaction",
+   "fix": "this change",
+   "class": "server-semantics",
+   "status": "fixed",
+   "guards": [
+    "tests/test_system_events.py::test_event_replay_omits_null_padding_without_losing_measurements",
+    "tests/quality/test_bug_class_guards.py::test_event_parity_does_not_hide_measurement_drift",
+    "tests/live/test_edge_cases.py::test_sparse_event_replay_survives_compaction"   ]
+  },
+  {
    "id": "artifact-version-gaps",
    "found": "field report 2026-10-15 (skipped versions after gaps)",
    "fix": "PR #61",

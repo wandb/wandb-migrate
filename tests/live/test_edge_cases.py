@@ -327,6 +327,56 @@ def _png() -> "object":
     return (np.arange(16 * 16 * 3) % 255).reshape(16, 16, 3).astype("uint8")
 
 
+def test_sparse_event_replay_survives_compaction(tmp_path) -> None:
+    """Null-padded source rows must retain numeric columns in stored Parquet."""
+    from collections import Counter
+
+    import pyarrow.parquet as pq
+
+    from wandb_migrate.models import ProjectRef
+    from wandb_migrate.system_events import create_destination_run, upload_event_lines
+
+    needed = ("WANDB_DST_BASE_URL", "WANDB_DST_API_KEY", "WANDB_MIGRATE_LIVE_DST_ENTITY")
+    if any(not os.environ.get(name) for name in needed):
+        pytest.skip("requires an authorized lab destination")
+    _use_credentials("DST")
+    entity = os.environ["WANDB_MIGRATE_LIVE_DST_ENTITY"]
+    project = "wm-sparse-events-" + uuid.uuid4().hex[:8]
+    api = _api("DST")
+    api.create_project(project, entity)
+    rid = create_destination_run(ProjectRef(entity=entity, project=project), run_id="sparse")
+    rows = [
+        {"_timestamp": 1700000001, "system.cpu": 0, "system.gpu": None},
+        {"_timestamp": 1700000002, "system.cpu": 3, "system.gpu": None},
+        {"_timestamp": 1700000003, "system.cpu": None, "system.gpu": 5},
+    ]
+    upload_event_lines(
+        os.environ["WANDB_DST_BASE_URL"], os.environ["WANDB_DST_API_KEY"],
+        entity, project, rid, [json.dumps(row) for row in rows],
+    )
+    # Read the committed event artifact, not the live stream: the regression
+    # was invisible until compaction removed the cpu column.
+    deadline = time.monotonic() + 600
+    artifacts = []
+    while time.monotonic() < deadline:
+        run = _api("DST").run(f"{entity}/{project}/{rid}")
+        artifacts = [a for a in run.logged_artifacts() if a.type == "wandb-events"]
+        if artifacts:
+            break
+        time.sleep(5)
+    assert artifacts, f"no compacted event artifact for {entity}/{project}/{rid}"
+    artifact = max(artifacts, key=lambda a: int(a.name.rsplit(":v", 1)[1]))
+    directory = Path(artifact.download(root=str(tmp_path / "events")))
+    actual = Counter()
+    for path in directory.rglob("*.parquet"):
+        for row in pq.read_table(path).to_pylist():
+            actual.update((row["_timestamp"], key, value) for key, value in row.items()
+                          if not key.startswith("_") and value is not None)
+    assert actual == Counter({(1700000001, "system.cpu", 0): 1,
+                              (1700000002, "system.cpu", 3): 1,
+                              (1700000003, "system.gpu", 5): 1})
+
+
 @pytest.fixture(scope="module")
 def migrated(tmp_path_factory):
     missing = [name for name in REQUIRED_ENV if not os.environ.get(name)]

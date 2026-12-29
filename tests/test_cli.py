@@ -409,6 +409,7 @@ def _fake_run_exporter(monkeypatch, seen: dict[str, object]):
             seen["page_size"] = options.page_size
             seen["http_timeout"] = os.environ.get("WANDB_HTTP_TIMEOUT")
             seen["retry_budget"] = os.environ.get("WANDB_MIGRATE_EXPORT_RETRY_SECONDS")
+            seen["history_import"] = options.history_import
             return bundle_root
 
     monkeypatch.setattr("wandb_migrate.cli.RunBundleExporter", FakeExporter)
@@ -1597,3 +1598,21 @@ def test_cli_sets_default_wandb_application_and_preserves_override(
     out3 = tmp_path / "spec3.json"
     assert main(["plan", "s/p", "t/p", "--out", str(out3)]) == 0
     assert os.environ[WANDB_APPLICATION_ENV_VAR] == "custom-wrapper"
+
+
+@pytest.mark.parametrize("old_mode", ["sdk", "native"])
+def test_history_import_rejects_old_mode_names(old_mode, capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["export-runs", "a/b", "c/d", "--history-import", old_mode])
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("argv", "expected"), [([], "relog"), (["--history-import", "relog"], "relog"), (["--history-import", "parquet"], "parquet")])
+def test_export_runs_forwards_history_import(monkeypatch, tmp_path, capsys, argv, expected) -> None:
+    seen: dict[str, object] = {}
+    _fake_run_exporter(monkeypatch, seen)
+
+    main(["export-runs", "a/b", "c/d", "--out", str(tmp_path), *argv])
+
+    assert seen["history_import"] == expected

@@ -578,6 +578,8 @@ it, on `export-runs`, [`migrate`](#migrate), and
   transient failures, on an exponential backoff (2s doubling to a 60s cap,
   jittered so concurrent workers decorrelate). Default 600; `0` disables
   retrying. It travels as `WANDB_MIGRATE_EXPORT_RETRY_SECONDS`; the flag wins.
+  Separately, `WANDB_MIGRATE_NATIVE_UPLOAD_RETRY_SECONDS` (default 300; `0`
+  disables) bounds retries of native history import staged uploads.
   Errors that can never succeed — an unknown run, a samples request over the
   project's server-side limit — fail immediately rather than consume it.
 - `--history-page-size N` is history rows per read. Because each page costs a

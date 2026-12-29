@@ -109,7 +109,25 @@ def test_metadata_only_repair_exception_keeps_other_failures(tmp_path, other_mis
     (command,) = re.findall(r"`(uv run wandb-migrate import-runs[^`]+)`", repair)
     args = shlex.split(command)
     assert [arg for arg in args if arg.startswith("--run-id=")] == ["--run-id=also-data"]
+@pytest.mark.parametrize("field,value", [("size", 0), ("md5", None), ("md5", "different")])
+def test_native_file_verifier_checks_each_reference_independently(tmp_path, field, value):
+    """Equal history cells and one intact file must not hide another file's missing metadata."""
+    from types import SimpleNamespace
 
+    from wandb_migrate.native_history_references import verify_native_run_files
+
+    paths = ["media/images/first.png", "media/audio/second.wav"]
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"references": {"files": [
+        {"path": path, "size": 4, "md5": "8d777f385d3dfec8815d20f7496026dc"}
+        for path in paths
+    ]}}))
+    files = [SimpleNamespace(name=path, size=4, md5="jXd/OF09/siBXSD3SWAm3A==") for path in paths]
+    run = SimpleNamespace(files=lambda: iter(files))
+    assert verify_native_run_files(spec, run) == []
+    setattr(files[1], field, value)
+    differences = verify_native_run_files(spec, run)
+    assert differences and all(paths[1] in message for message in differences)
 
 
 

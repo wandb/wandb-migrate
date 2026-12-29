@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1249,7 +1250,22 @@ def _artifact_version_index(artifact: Any) -> int | None:
     return None
 
 
-_CLIENT_ARTIFACT_REF = "wandb-client-artifact://"
+CLIENT_ARTIFACT_REF = "wandb-client-artifact://"
+
+_CLIENT_ARTIFACT_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def client_id_from_ref(ref: Any) -> str | None:
+    """The client ID a ``wandb-client-artifact://<id>/...`` URI names.
+
+    ``None`` for other schemes and for a first path segment that is not a
+    bare client ID (for example an ``id:alias`` form).
+    """
+    if not isinstance(ref, str) or not ref.startswith(CLIENT_ARTIFACT_REF):
+        return None
+    segment = ref[len(CLIENT_ARTIFACT_REF) :].split("/", 1)[0]
+    return segment if _CLIENT_ARTIFACT_ID.fullmatch(segment) else None
+
 
 _TABLE_REF_BY_CLIENT_ID = """
 query TableArtifactByClientID($id: ID!) {
@@ -1276,9 +1292,9 @@ def _resolve_table_artifact_ref(ref: str) -> str | None:
     or incomplete entries; GraphQL errors propagate so the caller can separate
     server pressure (re-raise) from ordinary failures (leave the copy).
     """
-    if not ref.startswith(_CLIENT_ARTIFACT_REF):
+    client_id = client_id_from_ref(ref)
+    if client_id is None:
         return None
-    client_id = ref[len(_CLIENT_ARTIFACT_REF) :].split("/", 1)[0]
     data = _table_ref_gql(_TABLE_REF_BY_CLIENT_ID, {"id": client_id})
     entry = ((data.get("clientIDMapping") or {}).get("entry")) or {}
     if (entry.get("artifactType") or {}).get("name") != "run_table":
@@ -2109,7 +2125,7 @@ class _TargetFileFetcher:
                 artifact = default_wandb_api().artifact(qualified)
                 root = self._root / f"table-{len(self._tables)}"
                 artifact.download(root=str(root))
-                member = ref[len(_CLIENT_ARTIFACT_REF):].partition("/")[2]
+                member = ref[len(CLIENT_ARTIFACT_REF):].partition("/")[2]
                 path = safe_join(root, member, kind="target table artifact member")
                 if not path.is_file():
                     raise FileNotFoundError(f"target table artifact member {member!r} missing")

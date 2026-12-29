@@ -33,6 +33,12 @@ from typing import Any
 from wandb_migrate.bundle_io import atomic_write_json
 from wandb_migrate.progress import emit
 from wandb_migrate.redaction import describe_exception
+from wandb_migrate.native_history_references import (
+    IneligibleReferences,
+    collect_references,
+    referenced_files,
+    stage_referenced_artifacts,
+)
 from wandb_migrate.native_history_client import (
     KEYS_INFO_UPLOAD,
     MAX_KEYS_INFO_BYTES,
@@ -95,6 +101,11 @@ REASON_CATEGORIES = {
     "unsupported_metadata": CATEGORY_NOT_YET_SUPPORTED,
     "unsupported_artifact_lineage": CATEGORY_NOT_YET_SUPPORTED,
     "snapshot_spec_too_large": CATEGORY_NOT_YET_SUPPORTED,
+    "referenced_file_missing": SCENARIO_HISTORY_MISMATCH,
+    "table_reference_incomplete": CATEGORY_NOT_YET_SUPPORTED,
+    "table_artifact_unresolved": SCENARIO_HISTORY_MISMATCH,
+    "table_artifact_unsupported": CATEGORY_NOT_YET_SUPPORTED,
+    "unsupported_artifact_reference_cell": CATEGORY_NOT_YET_SUPPORTED,
     # Once per migration.
     "sdk_selected": CATEGORY_UNAVAILABLE,
     "history_source_scan": CATEGORY_UNAVAILABLE,
@@ -264,8 +275,8 @@ def _scalar_schema_reason(schema: Any, pa: Any) -> str | None:
             and any(pa.types.is_null(arm.type) for arm in column.type)
         ):
             return "null_typed_column"
-        if _scalar_type(column.type, pa) is None and not _is_union(column.type, pa):
-            return "non_scalar_history"
+    # Struct and list columns (media, tables, histograms) are copied byte for
+    # byte; the files and table artifacts they name travel as references.
     return None
 
 
@@ -580,6 +591,9 @@ class NativeStaging:
     artifact: Any = None
     inspection: SnapshotInspection | None = None
     keys_info: dict | None = None
+    media_paths: set = field(default_factory=set)
+    table_placeholders: dict = field(default_factory=dict)
+    table_ids: dict = field(default_factory=dict)
 
     @property
     def eligible(self) -> bool:
@@ -706,27 +720,21 @@ def _stage_downloaded(
     summary = dict(getattr(run, "summary_metrics", {}) or {})
     if value_has_reference(summary):
         return reject("artifact_reference_in_summary")
-    # Seam: media and table support will also scan staged table files here.
-    if _has_typed_value(summary):
-        return reject("typed_summary_value")
+    try:
+        staging.media_paths, staging.table_placeholders, staging.table_ids = collect_references(
+            staging.downloaded, summary
+        )
+    except IneligibleReferences as exc:
+        return reject(exc.reason)
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,127}", str(run.id)):
         return reject("unsupported_run_name")
     if any(not tag.strip() or len(tag.encode()) > 256 for tag in metadata.get("tags", [])):
         return reject("unsupported_tags")
     if any(metadata.get(key) for key in ("sweep", "used_artifacts")):
         return reject("unsupported_metadata")
-    # The run's own server-generated events export is not lineage and is
-    # never migrated; exported events rows are rejected with the surfaces.
-    events_export = f"run-{run.id}-events"
-    if any(
-        edge.get("type") != "wandb-history"
-        and not (
-            edge.get("type") == "wandb-events"
-            and str(edge.get("ref", "")).rsplit("/", 1)[-1].split(":")[0] == events_export
-        )
-        for edge in metadata.get("logged_artifacts", [])
-    ):
-        return reject("unsupported_artifact_lineage")
+    # Logged artifacts are not history. Table artifacts the cells name travel
+    # as references; other logged artifacts are migrated by import-artifacts,
+    # which resumes the destination run as it does after SDK replay.
     keys_info_bytes = json.dumps(
         staging.keys_info, separators=(",", ":"), allow_nan=False
     ).encode()
@@ -763,13 +771,13 @@ def finalize_native_snapshot(
 
     # Media cells live inside history, which direct copy installs unchanged,
     # and the scalar-only server rejects their columns, so media runs replay.
-    # Loose run files need an open SDK run to upload. Console logs and system
+    # Loose run files (exported under the default `--run-files code`, which
+    # stages code/ and diff.patch) need an open SDK run to upload; exporting
+    # with `--run-files none` makes such runs direct-copy eligible. Console
+    # logs and system
     # events are filestream surfaces the import stage replays under the same
     # run id after a native commit, so they do not block direct copy.
-    if any(
-        record.get(key)
-        for key in ("media_files", "media_errors", "run_files", "run_files_errors")
-    ):
+    if any(record.get(key) for key in ("media_errors", "run_files", "run_files_errors")):
         return reject("unsupported_surfaces")
     try:
         # Listed runs are lazy; load(force=True) would refetch only the
@@ -811,11 +819,18 @@ def finalize_native_snapshot(
             return reject("metadata_changed")
         if value_has_reference(summary):
             return reject("artifact_reference_in_summary")
-        if _has_typed_value(summary):
-            return reject("typed_summary_value")
         # SDK replay's provenance keys ride the same config/summary surfaces.
         if metadata.get("url") is not None:
             summary.setdefault("wandb_migrate_source_project", metadata["url"])
+        try:
+            manifest_path = run_dir / "media_manifest.json"
+            manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+            references = {
+                "files": referenced_files(run_dir, staging.media_paths, manifest),
+                "artifacts": stage_referenced_artifacts(run, staging.table_ids, run_dir),
+            }
+        except IneligibleReferences as exc:
+            return reject(exc.reason)
         keys_info_path = run_dir / PARTITION_DIR / KEYS_INFO_FILE
         size, sha256, _ = NativeHistoryClient.file_digests(keys_info_path)
         # Keep the run's raw config (including its `_wandb` display mapping)
@@ -837,6 +852,8 @@ def finalize_native_snapshot(
             "config": {key: {"value": value} for key, value in provenance_config.items()},
             "tags": metadata["tags"],
             "summary": summary,
+            **({"references": {k: v for k, v in references.items() if v}}
+               if any(references.values()) else {}),
             "keys_info": {"size": size, "sha256": sha256},
             "snapshot": {
                 "version": 1,

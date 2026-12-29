@@ -46,6 +46,10 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Fixed
 
+- Native history import now reads every Create receipt page before uploading,
+  and only falls back to SDK replay on a missing route or coded refusal before
+  acceptance. Ambiguous failures keep the original submission pending.
+
 - Run history verification compares values canonically: Arrow-union cells the
   server returns for mixed-type columns decode to their member value, `NaN`/
   `Infinity` tokens match real non-finite floats, and numbers compare at 15

@@ -584,6 +584,10 @@ def main() -> None:
     print(json.dumps({"job_id": job_id, "state": job["state"]}), flush=True)
     if args.job_id is not None and args.job_id != job_id:
         parser.error("Idempotency key resolved to a different job than --job-id")
+    response = collect_create_uploads(
+        response, lambda token: client.create(args.idempotency_key, spec, page_token=token)
+    )
+    job = response.get("job", response)
     if job["state"] == "STAGING":
         selected = {
             item["partition_name"]

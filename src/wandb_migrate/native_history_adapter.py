@@ -23,12 +23,16 @@ from wandb_migrate.native_history_client import (
     NativeHistoryJobTerminal,
     NativeImportLimits,
     NativeImportUnavailable,
+    collect_create_uploads,
     upload_staged_objects,
 )
 from wandb_migrate.timing import timed_call
 
 LEDGER_FILE = "native_history_imports.json"
 _TERMINAL = {"FAILED", "CANCELLED"}
+NATIVE_FALLBACK_REJECTION_CODES = frozenset(
+    {"invalid_request", "destination_run_exists", "artifact_ids_taken"}
+)
 
 
 class NativeResumeRequired(RuntimeError):
@@ -358,9 +362,7 @@ def try_native_import(
         key = stored["idempotency_key"]
 
         def create() -> dict:
-            # Create is the whole submission contract: it returns the job's
-            # current state plus its upload receipts, so it serves first
-            # submission, resume and lost-response recovery alike.
+            # Persist the accepted identity before listing more receipts.
             response = timed_call("native_create", client.create, key, spec)
             job = response.get("job", response)
             job_id = job.get("id")
@@ -401,11 +403,6 @@ def try_native_import(
             _record_sdk(ledger, identity, record, project, run_name, reason)
             return None
         except NativeHistoryError as exc:
-            # Any other pre-acceptance create failure: a 405 means the route
-            # is absent (same as 404, SDK for the whole migration); a
-            # 400/409/413 or an unparseable/garbled body rejects this run's
-            # spec, so only this run falls back to SDK. Once a job id exists
-            # (a pending submission) falling back is never legal.
             if preexisting_pending:
                 raise
             if exc.status == 405:
@@ -414,12 +411,7 @@ def try_native_import(
                     ledger, identity, record, project, run_name, "target_unavailable"
                 )
                 return None
-            # Only structured rejections prove the server declined the spec
-            # before acceptance. A malformed success body or an unstructured
-            # gateway error is ambiguous — the job may already exist — so the
-            # intent stays pending and the run resumes natively instead of
-            # writing against a reserved destination through SDK replay.
-            if exc.structured and exc.status in {400, 409, 413}:
+            if exc.error_code in NATIVE_FALLBACK_REJECTION_CODES:
                 detail = f"http {exc.status}: {exc.detail[:160]}" if exc.detail else f"http {exc.status}"
                 _record_sdk(
                     ledger,
@@ -431,10 +423,19 @@ def try_native_import(
                     detail=detail,
                 )
                 return None
+            exc.native_resume_hint = (
+                "Rerun the same command to resume; if it keeps failing, run "
+                f"`import-runs --replace-existing-runs --yes --run-id {run_name}`."
+            )
             raise
         job = response.get("job", response)
         job_id = job["id"]
         previous = {**stored, "job_id": job_id}
+        response = collect_create_uploads(
+            response,
+            lambda token: timed_call("native_create", client.create, key, spec, page_token=token),
+        )
+        job = response.get("job", response)
         state = job.get("state")
         if state == "SUCCEEDED":
             # The key is content-blind: a deleted destination run still
@@ -535,6 +536,7 @@ def try_native_import(
             raise NativeResumeRequired(
                 run_name,
                 (previous or {}).get("job_id"),
+                hint=getattr(exc, "native_resume_hint", None),
                 detail=detail,
                 http_status=getattr(exc, "status", None),
                 error_code=getattr(exc, "error_code", None),

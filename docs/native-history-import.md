@@ -111,9 +111,19 @@ Then:
    lost response, since create returns the job's current state and upload
    receipts. Authentication failures are not retried.
 
-A crashed or interrupted `wandb-migrate` resumes on rerun: create with the same
-key returns the same job, selected uploads are skipped, and a job already in
-`PROCESSING` is committed again, which resumes it.
+Only a coded pre-acceptance Create rejection can switch one run to
+relog: `native_import_limits`, `invalid_request`, `destination_run_exists`
+or `artifact_ids_taken`. A missing route or `native_import_unavailable`
+indicates that native import is unavailable for the target. An untagged
+400/409/413, a malformed success body, or a lost response does not prove
+Create failed; the submission stays pending and resumes natively.
+
+A crashed or interrupted `wandb-migrate` resumes on rerun. It repeats Create
+with the same spec and idempotency key, following each `next_page_token` on
+the same POST route. It reads every page before uploading only the missing
+files. A job already in `PROCESSING` is committed again to resume it. If a
+continuation fails, rerunning starts the listing again for the same job,
+without switching to relog.
 
 `FAILED` (for example `invalid_snapshot`) is permanent. The run is reported
 with its error code and the action "delete the destination run and migrate it

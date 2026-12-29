@@ -601,11 +601,16 @@ def test_create_405_selects_sticky_whole_run_sdk_fallback(bundle):
     assert enabled.calls == []
 
 
-def test_create_409_falls_back_to_sdk_for_that_run_only(bundle):
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(409, "artifact_ids_taken"), (409, "destination_run_exists"),
+     (400, "invalid_request"), (413, "invalid_request")],
+)
+def test_create_coded_rejection_falls_back_to_sdk_for_that_run_only(bundle, status, code):
     class Rejected(Client):
         def create(self, key, spec):
             raise NativeHistoryError(
-                409, "create", "table client id already in use", structured=True
+                status, "create", "rejected", structured=True, error_code=code
             )
 
     client = Rejected(bundle[0])
@@ -613,11 +618,103 @@ def test_create_409_falls_back_to_sdk_for_that_run_only(bundle):
     entry = _entry(bundle[0])
     assert entry["mode"] == "SDK"
     assert entry["reason"] == "target_rejected"
-    assert "409" in entry["reason_detail"]
+    assert str(status) in entry["reason_detail"]
     assert "job_id" not in entry
     from wandb_migrate import native_history_adapter as adapter
 
     assert not adapter._target_unavailable("team/project")
+
+
+@pytest.mark.parametrize("status", [400, 409, 413])
+def test_create_uncoded_rejection_keeps_native_intent(bundle, status):
+    class Uncoded(Client):
+        def create(self, key, spec):
+            raise NativeHistoryError(status, "create", "staging failed", structured=True)
+
+    with pytest.raises(NativeResumeRequired, match="--replace-existing-runs --yes") as exc:
+        invoke(bundle, Uncoded(bundle[0]))
+    assert exc.value.http_status == status
+    assert _entry(bundle[0])["mode"] == "NATIVE"
+    assert invoke(bundle, Client(bundle[0])) == "source"
+
+
+@pytest.mark.parametrize("later_page_failure", [TimeoutError("lost"), NativeHistoryError(
+    409, "create", "rejected", structured=True, error_code="artifact_ids_taken"
+)])
+def test_create_lost_or_rejected_continuation_resumes_natively(bundle, later_page_failure):
+    class Paged(Client):
+        def __init__(self, root):
+            super().__init__(root)
+            self.keys = []
+
+        def create(self, key, spec, *, page_token=None):
+            self.keys.append((key, page_token))
+            page = super().create(key, spec)
+            if page_token is None:
+                page["uploads"] = [{"partition_name": "keys_info.json", "state": "SELECTED"}]
+                page["next_page_token"] = "17:next"
+            else:
+                assert page_token == "17:next"
+                self._check_identity(17)
+                if len(self.keys) == 2:
+                    raise later_page_failure
+                page["uploads"] = [{"partition_name": "part.parquet", "state": "SELECTED"}]
+            return page
+
+    client = Paged(bundle[0])
+    with pytest.raises(NativeResumeRequired) as exc:
+        invoke(bundle, client)
+    assert exc.value.native_history_job_id == 17
+    assert _entry(bundle[0])["mode"] == "NATIVE"
+    assert client.calls == ["create", "create"]
+    assert invoke(bundle, client) == "source"
+    key = _entry(bundle[0])["idempotency_key"]
+    assert client.keys == [(key, None), (key, "17:next")] * 2
+    assert client.calls == ["create"] * 4 + ["commit"]
+
+
+def test_create_resume_uploads_only_the_fifty_missing_files(bundle):
+    root, run, record = bundle
+    path = run / "native_history_spec.json"
+    spec = json.loads(path.read_text())
+    partition = spec["snapshot"]["partitions"][0]
+    source = (run / "native_history" / partition["name"]).read_bytes()
+    names = [f"p-{i:04d}.parquet" for i in range(999)]
+    for name in names:
+        (run / "native_history" / name).write_bytes(source)
+    spec["snapshot"]["partitions"] = [{**partition, "name": name} for name in names]
+    raw = json.dumps(spec).encode()
+    path.write_bytes(raw)
+    record["native_history_spec_digest"] = hashlib.sha256(raw).hexdigest()
+    completed = ["keys_info.json", *names[:949]]
+
+    class Paged(Client):
+        def __init__(self):
+            super().__init__(root)
+            self.offsets = []
+            self.uploaded = []
+
+        def create(self, key, spec, *, page_token=None):
+            page = super().create(key, spec)
+            offset = int(page_token) if page_token is not None else 0
+            self.offsets.append(offset)
+            page["uploads"] = [
+                {"partition_name": name, "state": "SELECTED"}
+                for name in completed[offset:offset + 100]
+            ]
+            if offset + 100 < len(completed):
+                page["next_page_token"] = str(offset + 100)
+            return page
+
+        def upload(self, job_id, part, directory):
+            assert self.offsets == list(range(0, 950, 100))
+            super().upload(job_id, part, directory)
+            self.uploaded.append(part["name"])
+
+    client = Paged()
+    assert invoke(bundle, client) == "source"
+    assert client.uploaded == names[949:]
+    assert client.calls == ["create"] * 10 + ["upload"] * 50 + ["commit"]
 
 
 def test_create_non_json_success_keeps_native_intent(bundle):
@@ -769,4 +866,3 @@ def test_pending_metadata_import_resumes_by_creating_again(bundle):
     reset_target_capabilities()
     client = Client(root)
     assert invoke(bundle, client) == "source"
-

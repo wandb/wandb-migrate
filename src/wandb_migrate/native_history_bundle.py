@@ -592,6 +592,7 @@ class NativeStaging:
     artifact: Any = None
     inspection: SnapshotInspection | None = None
     keys_info: dict | None = None
+    export_receipt: str | None = None
     media_paths: set = field(default_factory=set)
     table_placeholders: dict = field(default_factory=dict)
     table_ids: dict = field(default_factory=dict)
@@ -711,6 +712,7 @@ def _stage_downloaded(
         if result.keys_info is None:
             return reject(result.unavailable_reason)
         staging.keys_info = result.keys_info
+        staging.export_receipt = result.export_receipt
         staging.inspection = inspect_snapshot(
             staging.downloaded, result.keys_info, md5s, include_internal=include_internal
         )
@@ -738,7 +740,7 @@ def _stage_downloaded(
     # which resumes the destination run as it does after SDK replay. Used
     # artifacts are likewise not history: import-lineage reconnects each run's
     # "used" links after import, as it does after SDK replay.
-    keys_info_bytes = json.dumps(
+    keys_info_bytes = result.raw_keys_info or json.dumps(
         staging.keys_info, separators=(",", ":"), allow_nan=False
     ).encode()
     if len(keys_info_bytes) > MAX_KEYS_INFO_BYTES:
@@ -846,6 +848,7 @@ def finalize_native_snapshot(
                 "wandb_migrate_source_created_at", metadata["created_at"]
             )
         spec = {
+            **({"export_receipt": staging.export_receipt} if staging.export_receipt else {}),
             "run_name": run.id,
             "state": "finished",
             "display_name": metadata.get("display_name"),

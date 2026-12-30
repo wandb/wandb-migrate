@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ SOURCE_KEYS_INFO_VERSION = 1
 KEYS_INFO_UPLOAD = "keys_info.json"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_KEYS_INFO_BYTES = 64 * 1024 * 1024
+MAX_EXPORT_RECEIPT_BYTES = 512 * 1024
 MAX_PARTITION_BYTES = (1 << 40) - 1
 _ERROR_DETAIL_BYTES = 64 * 1024
 NATIVE_UPLOAD_RETRY_ENV_VAR = "WANDB_MIGRATE_NATIVE_UPLOAD_RETRY_SECONDS"
@@ -191,6 +193,7 @@ class _HttpJsonClient:
         max_bytes: int = MAX_RESPONSE_BYTES,
         timeout: tuple[float, float] = (10, 60),
         on_error: Callable[[NativeHistoryError], Any] | None = None,
+        decode_json: Callable[[bytearray], Any] = json.loads,
         **kwargs: Any,
     ) -> dict:
         # Never follow redirects with credentials or retry an ambiguous write here.
@@ -228,7 +231,7 @@ class _HttpJsonClient:
             if not data:
                 return {}
             try:
-                value = json.loads(data)
+                value = decode_json(data)
             except ValueError as exc:
                 raise NativeHistoryError(
                     200, operation, "response body is not JSON"
@@ -247,6 +250,36 @@ class SourceKeysInfo:
     keys_info: dict | None
     # None when keys_info is present; otherwise a stable replay reason.
     unavailable_reason: str | None = None
+    export_receipt: str | None = None
+    raw_keys_info: bytes | None = None
+
+
+def _decode_keys_info_response(data: bytearray) -> dict:
+    result = json.loads(data)
+    if not isinstance(result, dict):
+        return result
+    receipt = result.get("export_receipt")
+    if not isinstance(receipt, str) or not 0 < len(receipt) <= MAX_EXPORT_RECEIPT_BYTES:
+        result.pop("export_receipt", None)
+        return result
+
+    # The receipt signs the wire bytes, not a Python reserialization.
+    source = data.decode("utf-8")
+    decoder = json.JSONDecoder()
+    whitespace = re.compile(r"[ \n\t\r]*")
+    pos = whitespace.match(source).end() + 1
+    while True:
+        pos = whitespace.match(source, pos).end()
+        key, pos = decoder.raw_decode(source, pos)
+        pos = whitespace.match(source, pos).end() + 1  # colon
+        start = whitespace.match(source, pos).end()
+        _, pos = decoder.raw_decode(source, start)
+        if key == "keys_info":
+            result["_raw_keys_info"] = source[start:pos].encode()
+        pos = whitespace.match(source, pos).end()
+        if source[pos] == "}":
+            return result
+        pos += 1  # comma
 
 
 class SourceKeysInfoClient(_HttpJsonClient):
@@ -277,9 +310,10 @@ class SourceKeysInfoClient(_HttpJsonClient):
                 "GET",
                 "/runs/" + quote(run_name, safe="") + "/keys-info",
                 operation="source KeysInfo export",
-                max_bytes=MAX_KEYS_INFO_BYTES + 1024,
+                max_bytes=MAX_KEYS_INFO_BYTES + MAX_EXPORT_RECEIPT_BYTES + 1024,
                 timeout=(10, 300),
                 on_error=classify,
+                decode_json=_decode_keys_info_response,
             )
         except NativeHistoryError as exc:
             if exc.status == 404:
@@ -296,7 +330,11 @@ class SourceKeysInfoClient(_HttpJsonClient):
             or keys_info.get("overflowed")
         ):
             return SourceKeysInfo(None, "keys_info_overflow_unreadable")
-        return SourceKeysInfo(keys_info)
+        return SourceKeysInfo(
+            keys_info,
+            export_receipt=result.get("export_receipt"),
+            raw_keys_info=result.get("_raw_keys_info") if result.get("export_receipt") else None,
+        )
 
 
 class NativeHistoryClient(_HttpJsonClient):
@@ -313,6 +351,7 @@ class NativeHistoryClient(_HttpJsonClient):
         spec: dict,
         *,
         page_token: str | None = None,
+        export_receipt: str | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> dict:
         """Create or re-find the job for ``key``; returns ``{"job", "uploads"}``.
@@ -345,6 +384,9 @@ class NativeHistoryClient(_HttpJsonClient):
                 "A stable idempotency key of at most 128 characters is required"
             )
         delays = iter(export_retry_delays())
+        body = {"idempotency_key": key, "spec": spec}
+        if export_receipt:
+            body["export_receipt"] = export_receipt
         deadline = time.monotonic() + export_retry_seconds()
         while True:
             try:
@@ -352,7 +394,7 @@ class NativeHistoryClient(_HttpJsonClient):
                     "POST",
                     "",
                     operation="create",
-                    json={"idempotency_key": key, "spec": spec},
+                    json=body,
                     on_error=classify if page_token is None else None,
                     params={"page_token": page_token} if page_token is not None else None,
                 )
@@ -633,7 +675,12 @@ def main() -> None:
     if args.spec.stat().st_size > MAX_RESPONSE_BYTES:
         parser.error("The spec must be no larger than 2 MiB")
     spec = json.loads(args.spec.read_text())
+    receipt = spec.pop("export_receipt", None)
     client = NativeHistoryClient(args.project)
+
+    def create(page_token=None):
+        return client.create(args.idempotency_key, spec, page_token=page_token, export_receipt=receipt)
+
     keys_info_path = args.partition_directory / KEYS_INFO_UPLOAD
     client.validate_object(
         keys_info_path, spec["keys_info"]["size"], spec["keys_info"]["sha256"]
@@ -641,7 +688,7 @@ def main() -> None:
     for partition in spec["snapshot"]["partitions"]:
         client.validate_partition(partition, args.partition_directory)
     try:
-        response = client.create(args.idempotency_key, spec)
+        response = create()
     except NativeImportUnavailable as exc:
         parser.error(str(exc))
     job = response.get("job", response)
@@ -650,7 +697,7 @@ def main() -> None:
     if args.job_id is not None and args.job_id != job_id:
         parser.error("Idempotency key resolved to a different job than --job-id")
     response = collect_create_uploads(
-        response, lambda token: client.create(args.idempotency_key, spec, page_token=token)
+        response, create
     )
     job = response.get("job", response)
     if job["state"] == "STAGING":
@@ -666,11 +713,11 @@ def main() -> None:
             args.partition_directory,
             keys_info_path,
             selected=selected,
-            recreate=lambda: client.create(args.idempotency_key, spec),
+            recreate=create,
         )
     if job["state"] != "SUCCEEDED":
         job = client.commit_until_final(
-            job_id, probe=lambda: client.create(args.idempotency_key, spec)
+            job_id, probe=create
         )
     print(json.dumps(job), flush=True)
 

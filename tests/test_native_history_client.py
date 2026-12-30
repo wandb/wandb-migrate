@@ -448,6 +448,27 @@ def test_source_keys_info(credentials):
         client.fetch("r")
 
 
+@pytest.mark.parametrize("receipt", [None, "", 3, "v1.test.signature"])
+def test_source_export_receipt_forwarding(credentials, receipt):
+    raw_keys_info = b'{"keys": {"x": {}}, "firstStep": 1.0}'
+    source = Session(
+        [Response(body=b'{"version":1,"keys_info":' + raw_keys_info
+         + b',"export_receipt":' + json.dumps(receipt).encode() + b"}")]
+    )
+    keys_info = SourceKeysInfoClient("team/project", session=source).fetch("r")
+    target = Session([Response(body={"job": {"id": 1}})])
+    NativeHistoryClient("team/project", session=target).create(
+        "key", {}, export_receipt=keys_info.export_receipt
+    )
+    body = target.calls[0][1]["json"]
+    if receipt == "v1.test.signature":
+        assert keys_info.raw_keys_info == raw_keys_info
+        assert body["export_receipt"] == receipt
+    else:
+        assert keys_info.raw_keys_info is None
+        assert "export_receipt" not in body
+
+
 @pytest.mark.parametrize(
     "url",
     [

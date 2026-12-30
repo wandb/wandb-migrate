@@ -267,10 +267,12 @@ def stage(run, run_dir, metadata, probe):
     return stage_native_snapshot(run, run_dir, metadata, probe=probe, include_internal=False)
 
 
-def test_candidate_stages_partitions_and_keys_info_without_history_jsonl(tmp_path):
+@pytest.mark.parametrize("receipt", [None, "v1.test.signature"])
+def test_candidate_stages_partitions_and_keys_info_without_history_jsonl(tmp_path, receipt):
     run, metadata, run_dir, _, downloads = source_run(tmp_path)
     keys_info = keys_info_for(ROWS)
-    probe, _ = probe_for(SourceKeysInfo(keys_info))
+    raw_keys_info = json.dumps(keys_info, indent=2).encode() if receipt else None
+    probe, _ = probe_for(SourceKeysInfo(keys_info, export_receipt=receipt, raw_keys_info=raw_keys_info))
     staging = stage(run, run_dir, metadata, probe)
     try:
         assert staging.eligible, staging.eligibility
@@ -284,6 +286,11 @@ def test_candidate_stages_partitions_and_keys_info_without_history_jsonl(tmp_pat
         staging.cleanup()
     spec = json.loads((run_dir / SPEC_FILE).read_text())
     raw = (run_dir / PARTITION_DIR / KEYS_INFO_FILE).read_bytes()
+    if receipt:
+        assert spec["export_receipt"] == receipt
+        assert raw == raw_keys_info
+    else:
+        assert "export_receipt" not in spec
     assert spec["keys_info"] == {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
     assert spec["summary"] == {"loss": 2}
     assert spec["config"]["_wandb"]["value"]["m"][0]["1"] == "loss"

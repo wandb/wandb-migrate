@@ -329,6 +329,8 @@ def try_native_import(
                 "Native snapshot sidecar does not match the exported bundle"
             )
         spec = json.loads(raw)
+        receipt = spec.pop("export_receipt", None)
+        receipt_args = {"export_receipt": receipt} if isinstance(receipt, str) and receipt else {}
         spec["run_name"] = run_name
         directory = run_dir / PARTITION_DIR
         remap = False
@@ -412,7 +414,7 @@ def try_native_import(
 
         def create() -> dict:
             # Persist the accepted identity before listing more receipts.
-            response = timed_call("native_create", client.create, key, spec)
+            response = timed_call("native_create", client.create, key, spec, **receipt_args)
             job = response.get("job", response)
             job_id = job.get("id")
             if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id <= 0:
@@ -482,7 +484,9 @@ def try_native_import(
         previous = {**stored, "job_id": job_id}
         response = collect_create_uploads(
             response,
-            lambda token: timed_call("native_create", client.create, key, spec, page_token=token),
+            lambda token: timed_call(
+                "native_create", client.create, key, spec, page_token=token, **receipt_args
+            ),
         )
         job = response.get("job", response)
         state = job.get("state")

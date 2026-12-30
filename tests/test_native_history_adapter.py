@@ -184,6 +184,31 @@ def test_native_submit_persists_identity_before_create_and_upload(bundle):
     assert _entry(bundle[0])["idempotency_key"].startswith("dc-")
 
 
+def test_native_create_sends_receipt_on_every_page(bundle):
+    root, run_dir, record = bundle
+    path = run_dir / "native_history_spec.json"
+    raw = json.dumps({**json.loads(path.read_bytes()), "export_receipt": "v1.test.signature"}).encode()
+    path.write_bytes(raw)
+    record["native_history_spec_digest"] = hashlib.sha256(raw).hexdigest()
+
+    class ReceiptClient(Client):
+        def create(self, key, spec, *, export_receipt, page_token=None):
+            assert export_receipt == "v1.test.signature"
+            assert "export_receipt" not in spec
+            response = super().create(key, spec)
+            if page_token is None:
+                response["next_page_token"] = "page2"
+                response["uploads"] = []
+            else:
+                assert page_token == "page2"
+            return response
+
+    client = ReceiptClient(root)
+    assert invoke(bundle, client) == "source"
+    assert client.calls.count("create") == 2
+    assert "v1.test.signature" not in (root / "target" / LEDGER_FILE).read_text()
+
+
 def test_native_bookkeeping_upload_failure_resumes_without_recommitting(
     bundle, monkeypatch
 ):

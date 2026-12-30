@@ -12,6 +12,8 @@ under **Unreleased** (`scripts/check.sh` enforces it).
 
 ### Added
 
+- Parquet history migrations automatically forward signed export receipts when
+  available, so supported targets can waive usage charges for verified imports.
 - Added `import-runs`, `migrate`, and `migrate-batch` `--history-import
   {relog,parquet}` (default `relog`): with `parquet`, runs that carry a staged native
   snapshot are copied through the target's version-two history import API when
